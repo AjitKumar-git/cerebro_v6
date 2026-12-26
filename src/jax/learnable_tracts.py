@@ -154,6 +154,10 @@ def learnable_tract_loop_step_jax(
     axonal tract pairs (`tract.src_logits`, `tract.dst_logits`).
     """
     c = max(1, int(num_cycles))
+    st_dtype = state.dtype
+    target_rms = jnp.sqrt(
+        jnp.mean(jnp.square(state.astype(jnp.float32)), axis=(1, 2), keepdims=True) + 1e-8
+    )
 
     def _body(curr_state, _idx):
         next_s, aux = apply_learnable_outward_tracts_jax(
@@ -163,6 +167,12 @@ def learnable_tract_loop_step_jax(
             tok_gates=tok_gates,
             mix_max=mix_max,
         )
+        # Preserve bounded global token RMS across cycles so deep C=7,8 never explode
+        # while allowing quiet destination shells to receive outward tract signals.
+        ns_f32 = next_s.astype(jnp.float32)
+        cur_rms = jnp.sqrt(jnp.mean(jnp.square(ns_f32), axis=(1, 2), keepdims=True) + 1e-8)
+        scale = jnp.minimum(1.0, (1.5 * target_rms) / cur_rms)
+        next_s = (ns_f32 * scale).astype(st_dtype)
         return next_s, aux["hard_endpoints"]
 
     final_state, endpoints_hist = jax.lax.scan(_body, state, jnp.arange(c, dtype=jnp.int32))
