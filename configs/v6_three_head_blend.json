@@ -1,12 +1,12 @@
 {
   "blend_name": "v6_three_head_pretrain",
-  "description": "100% loss-bearing, zero-SFT contiguous pretraining blend designed to train all three CerebroSpheroid V6 Pass Specialization heads (DRAFT=0, VERIFY=1, CRITIQUE=2) from Step 0.",
+  "description": "100% loss-bearing, zero-SFT contiguous pretraining blend using AjitKumar-Bio Hugging Face datasets to train all three CerebroSpheroid V6 Pass Specialization heads (DRAFT=0, VERIFY=1, CRITIQUE=2) from Step 0.",
   "invariants": {
     "loss_bearing_tokens_pct": 100.0,
     "sft_contamination": false,
     "tool_loss_penalty": 0.0,
     "min_head_share_per_stage": 0.15,
-    "tokenizer": "ByteTokenizerV6 (vocab_size=272)"
+    "tokenizer": "ByteTokenizerV6 (vocab_size=288)"
   },
   "heads": {
     "0": {
@@ -21,91 +21,46 @@
     },
     "2": {
       "name": "critique",
-      "role": "Multi-step proof checking, error detection, code tests/debugging, logical self-correction",
+      "role": "Multi-step proof checking, error detection, worked examples & self-correction",
       "default_loop_budget": 3
     }
   },
   "sources": [
     {
-      "tag": "fineweb_edu_web",
-      "hf_dataset": "HuggingFaceFW/fineweb-edu",
-      "hf_config": "sample-350BT",
-      "head": "draft",
-      "head_id": 0,
-      "min_quality_score": 3.0,
-      "notes": "High-diversity fluent English prose for fast gist drafting and byte chunking."
-    },
-    {
-      "tag": "fineweb_general",
-      "hf_dataset": "HuggingFaceFW/fineweb",
-      "hf_config": "sample-10BT",
+      "tag": "deepweb",
+      "hf_dataset": "AjitKumar-Bio/DeepWeb",
+      "hf_config": null,
       "head": "draft",
       "head_id": 0,
       "min_quality_score": null,
-      "notes": "Broad web distribution to preserve wide domain generalization and idioms."
+      "notes": "Curated web prose from AjitKumar-Bio/DeepWeb for fast gist drafting & byte chunking."
     },
     {
-      "tag": "stack_edu_code",
-      "hf_dataset": "HuggingFaceTB/smollm-corpus",
-      "hf_config": "python-edu",
+      "tag": "deepcode",
+      "hf_dataset": "AjitKumar-Bio/DeepCode",
+      "hf_config": null,
       "head": "draft",
       "head_id": 0,
       "min_quality_score": null,
-      "notes": "Clean idiomatic Python and software syntax for fast code drafting."
+      "notes": "Curated code from AjitKumar-Bio/DeepCode for syntax & structured software drafting."
     },
     {
-      "tag": "wikipedia_facts",
-      "hf_dataset": "wikimedia/wikipedia",
-      "hf_config": "20231101.en",
+      "tag": "deepmath",
+      "hf_dataset": "AjitKumar-Bio/DeepMath",
+      "hf_config": null,
       "head": "verify",
       "head_id": 1,
       "min_quality_score": null,
-      "notes": "Dense factual entities, dates, definitions, and citations ideal for DP-SBA KV Book recall."
+      "notes": "Exact numeric derivations & formulas from AjitKumar-Bio/DeepMath for grounded verification."
     },
     {
-      "tag": "finemath_exact",
-      "hf_dataset": "HuggingFaceTB/finemath",
-      "hf_config": "finemath-4plus",
-      "head": "verify",
-      "head_id": 1,
-      "min_quality_score": null,
-      "notes": "Exact numeric calculations, formulas, and structured derivations for grounded verification."
-    },
-    {
-      "tag": "scientific_pes2o",
-      "hf_dataset": "allenai/peS2o",
-      "hf_config": "v2",
-      "head": "verify",
-      "head_id": 1,
-      "min_quality_score": null,
-      "notes": "Peer-reviewed scientific literature with precise claims, citations, and experimental metrics."
-    },
-    {
-      "tag": "open_web_math_proofs",
-      "hf_dataset": "open-web-math/open-web-math",
+      "tag": "deepsynth",
+      "hf_dataset": "AjitKumar-Bio/DeepSynth",
       "hf_config": null,
       "head": "critique",
       "head_id": 2,
       "min_quality_score": null,
-      "notes": "Multi-step mathematical proofs, counterexamples, and theorem checking."
-    },
-    {
-      "tag": "cosmopedia_v2_textbooks",
-      "hf_dataset": "HuggingFaceTB/cosmopedia-v2",
-      "hf_config": "cosmopedia-v2",
-      "head": "critique",
-      "head_id": 2,
-      "min_quality_score": null,
-      "notes": "Pedagogical worked examples, step-by-step explanations, and self-checking exercises."
-    },
-    {
-      "tag": "fineweb_edu_high",
-      "hf_dataset": "HuggingFaceFW/fineweb-edu",
-      "hf_config": "sample-350BT",
-      "head": "critique",
-      "head_id": 2,
-      "min_quality_score": 4.0,
-      "notes": "Top-tier academic tutorials, analyses, and technical reasoning (edu score >= 4.0)."
+      "notes": "Pedagogical worked examples & textbook critiques from AjitKumar-Bio/DeepSynth."
     }
   ],
   "stages": [
@@ -115,15 +70,10 @@
       "progress_end": 0.40,
       "head_targets": { "draft": 0.55, "verify": 0.25, "critique": 0.20 },
       "source_weights": {
-        "fineweb_edu_web": 0.30,
-        "fineweb_general": 0.15,
-        "stack_edu_code": 0.10,
-        "wikipedia_facts": 0.12,
-        "finemath_exact": 0.08,
-        "scientific_pes2o": 0.05,
-        "open_web_math_proofs": 0.05,
-        "cosmopedia_v2_textbooks": 0.10,
-        "fineweb_edu_high": 0.05
+        "deepweb": 0.42,
+        "deepcode": 0.13,
+        "deepmath": 0.25,
+        "deepsynth": 0.20
       }
     },
     {
@@ -132,15 +82,10 @@
       "progress_end": 0.70,
       "head_targets": { "draft": 0.40, "verify": 0.35, "critique": 0.25 },
       "source_weights": {
-        "fineweb_edu_web": 0.20,
-        "fineweb_general": 0.08,
-        "stack_edu_code": 0.12,
-        "wikipedia_facts": 0.15,
-        "finemath_exact": 0.12,
-        "scientific_pes2o": 0.08,
-        "open_web_math_proofs": 0.08,
-        "cosmopedia_v2_textbooks": 0.10,
-        "fineweb_edu_high": 0.07
+        "deepweb": 0.26,
+        "deepcode": 0.14,
+        "deepmath": 0.35,
+        "deepsynth": 0.25
       }
     },
     {
@@ -149,15 +94,10 @@
       "progress_end": 0.90,
       "head_targets": { "draft": 0.30, "verify": 0.35, "critique": 0.35 },
       "source_weights": {
-        "fineweb_edu_web": 0.14,
-        "fineweb_general": 0.04,
-        "stack_edu_code": 0.12,
-        "wikipedia_facts": 0.12,
-        "finemath_exact": 0.14,
-        "scientific_pes2o": 0.09,
-        "open_web_math_proofs": 0.14,
-        "cosmopedia_v2_textbooks": 0.12,
-        "fineweb_edu_high": 0.09
+        "deepweb": 0.16,
+        "deepcode": 0.14,
+        "deepmath": 0.35,
+        "deepsynth": 0.35
       }
     },
     {
@@ -166,15 +106,10 @@
       "progress_end": 1.0,
       "head_targets": { "draft": 0.25, "verify": 0.35, "critique": 0.40 },
       "source_weights": {
-        "fineweb_edu_web": 0.10,
-        "fineweb_general": 0.03,
-        "stack_edu_code": 0.12,
-        "wikipedia_facts": 0.10,
-        "finemath_exact": 0.15,
-        "scientific_pes2o": 0.10,
-        "open_web_math_proofs": 0.16,
-        "cosmopedia_v2_textbooks": 0.14,
-        "fineweb_edu_high": 0.10
+        "deepweb": 0.12,
+        "deepcode": 0.13,
+        "deepmath": 0.35,
+        "deepsynth": 0.40
       }
     }
   ],
