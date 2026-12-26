@@ -324,9 +324,9 @@ def init_params_v6(key: jax.random.PRNGKey, config: ModelConfigV6) -> Tuple[Dict
     T = config.num_shortcut_tracts
 
     params: Dict[str, jnp.ndarray] = {
-        # 1. Sensory DNN (Shared embedding table + zero-init positional embedding)
+        # 1. Sensory DNN (Shared embedding table + small-init positional embedding)
         "sensory.embedding.weight": jax.random.normal(keys[0], (V, s_dim)) * 0.02,
-        "sensory.pos_embed.weight": jnp.zeros((config.sensory_position_steps, s_dim), dtype=jnp.float32),
+        "sensory.pos_embed.weight": jax.random.normal(jax.random.fold_in(keys[0], 101), (config.sensory_position_steps, s_dim), dtype=jnp.float32) * 1e-3,
         "sensory.swiglu.fc_gate.weight": jax.random.normal(keys[1], (s_dim * 2, s_dim)) * (1.0 / math.sqrt(s_dim)),
         "sensory.swiglu.fc_val.weight": jax.random.normal(keys[2], (s_dim * 2, s_dim)) * (1.0 / math.sqrt(s_dim)),
         "sensory.swiglu.fc_down.weight": jax.random.normal(keys[3], (s_dim, s_dim * 2)) * (1.0 / math.sqrt(s_dim * 2)),
@@ -339,7 +339,7 @@ def init_params_v6(key: jax.random.PRNGKey, config: ModelConfigV6) -> Tuple[Dict
         "sensory.q_self.weight": jax.random.normal(keys[34], (s_dim, s_dim)) * (1.0 / math.sqrt(s_dim)),
         "sensory.k_self.weight": jax.random.normal(keys[35], (s_dim, s_dim)) * (1.0 / math.sqrt(s_dim)),
         "sensory.v_self.weight": jax.random.normal(keys[36], (s_dim, s_dim)) * (1.0 / math.sqrt(s_dim)),
-        "sensory.out_self.weight": jnp.zeros((s_dim, s_dim), dtype=jnp.float32),
+        "sensory.out_self.weight": jax.random.normal(jax.random.fold_in(keys[34], 102), (s_dim, s_dim), dtype=jnp.float32) * 1e-3,
 
         # 2. Volumetric Core (concentric spherical shells)
         "core.shell_gains": jnp.ones(K, dtype=jnp.float32) * 0.25,
@@ -498,7 +498,7 @@ def init_params_v6(key: jax.random.PRNGKey, config: ModelConfigV6) -> Tuple[Dict
             params[f"{pfx}q_proj.weight"] = jax.random.normal(extra_keys[k_base], (s_dim, s_dim)) * (1.0 / math.sqrt(s_dim))
             params[f"{pfx}k_proj.weight"] = jax.random.normal(extra_keys[k_base + 1], (s_dim, s_dim)) * (1.0 / math.sqrt(s_dim))
             params[f"{pfx}v_proj.weight"] = jax.random.normal(extra_keys[k_base + 2], (s_dim, s_dim)) * (1.0 / math.sqrt(s_dim))
-            params[f"{pfx}out_proj.weight"] = jnp.zeros((s_dim, s_dim), dtype=jnp.float32)
+            params[f"{pfx}out_proj.weight"] = jax.random.normal(jax.random.fold_in(extra_keys[k_base], 103), (s_dim, s_dim), dtype=jnp.float32) * 1e-3
             params[f"{pfx}norm2.weight"] = jnp.ones(s_dim, dtype=jnp.float32)
             params[f"{pfx}swiglu.fc_gate.weight"] = jax.random.normal(extra_keys[k_base + 3], (s_dim * 2, s_dim)) * (1.0 / math.sqrt(s_dim))
             params[f"{pfx}swiglu.fc_val.weight"] = jax.random.normal(extra_keys[k_base + 4], (s_dim * 2, s_dim)) * (1.0 / math.sqrt(s_dim))
