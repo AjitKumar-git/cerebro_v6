@@ -43,6 +43,10 @@ from src.jax.v6_model import init_params_v6, v6_full_forward_jax
 from src.v6_config import ModelConfigV6, PRESETS_V6
 from src.v6_three_head_blend import load_three_head_blend
 from src.v6_trimodal_blend import load_trimodal_blend
+from src.v6_website_sync import (
+    pull_and_resume_v6_checkpoint,
+    save_and_push_v6_checkpoint,
+)
 
 
 def load_v6_config(
@@ -284,6 +288,9 @@ def run_training_loop(
     seed: int = 2026,
     use_remat: Optional[bool] = None,
     prefix_len: Optional[int] = None,
+    model_name: str = "v6_micro",
+    website_sync: bool = False,
+    resume: bool = False,
 ) -> Dict[str, Any]:
     """Run a pure-JAX AdamW pretraining loop with random `C in {1..8}` and bare `BF16` saves."""
     rng = random.Random(seed)
@@ -291,7 +298,21 @@ def run_training_loop(
     three_head = load_three_head_blend()
 
     key = jax.random.PRNGKey(seed)
-    params, buffers = init_params_v6(key, config)
+    start_step = 0
+    if resume:
+        resumed = pull_and_resume_v6_checkpoint(
+            model_name=model_name,
+            local_dir=ckpt_dir,
+            try_remote=website_sync,
+        )
+        if resumed is not None:
+            params, buffers, config = resumed.params, resumed.buffers, resumed.config
+            start_step = int(resumed.step)
+            print(f"[resume] Loaded {model_name} from {resumed.ckpt_path} at step {start_step} (loss={resumed.loss:.4f})")
+        else:
+            params, buffers = init_params_v6(key, config)
+    else:
+        params, buffers = init_params_v6(key, config)
     m = jax.tree_util.tree_map(jnp.zeros_like, params)
     v = jax.tree_util.tree_map(jnp.zeros_like, params)
     b1, b2, eps = 0.9, 0.95, 1e-8
@@ -318,8 +339,8 @@ def run_training_loop(
 
     last_loss = 0.0
     rk = jax.random.fold_in(key, 777)
-    for step_idx in range(1, max(1, int(steps)) + 1):
-        progress = float(step_idx - 1) / float(max(1, steps))
+    for step_idx in range(start_step + 1, start_step + max(1, int(steps)) + 1):
+        progress = float(step_idx - 1) / float(max(1, start_step + steps))
         tri_spec = trimodal.sample(progress, rng=rng)
         head_spec = three_head.sample(progress, rng=rng)
         c_budget = int(tri_spec.loop_budget)
@@ -343,9 +364,18 @@ def run_training_loop(
             f"[step {step_idx:04d}/{steps:04d}] loss={last_loss:.4f} ce={float(aux['ce_loss']):.4f} "
             f"dc_ratio={float(aux['obs_ratio']):.2f}x C={c_budget} mod={tri_spec.modality} head={head_spec.target_head}"
         )
-        if save_every > 0 and (step_idx % save_every == 0 or step_idx == steps):
-            ckpt_path = os.path.join(ckpt_dir, "v6_latest_bare_bf16.safetensors")
-            save_v6_bare_bf16_checkpoint(ckpt_path, params, buffers, config, step=step_idx, loss=last_loss, model_name="v6")
+        if save_every > 0 and (step_idx % save_every == 0 or step_idx == start_step + steps):
+            save_and_push_v6_checkpoint(
+                params,
+                buffers,
+                config,
+                step=step_idx,
+                loss=last_loss,
+                model_name=model_name,
+                local_dir=ckpt_dir,
+                push_remote=website_sync,
+                async_push=True,
+            )
     return {"steps": steps, "final_loss": last_loss, "ckpt_dir": ckpt_dir}
 
 
@@ -361,6 +391,9 @@ def main() -> None:
     parser.add_argument("--save-every", type=int, default=50, help="Checkpoint interval.")
     parser.add_argument("--prefix-len", type=int, default=None, help="Optional Gated Bidir KV Builder prefix length.")
     parser.add_argument("--remat", action="store_true", help="Force gradient checkpointing in deliberation loop.")
+    parser.add_argument("--model-name", type=str, default="v6_micro", help="Website checkpoint namespace.")
+    parser.add_argument("--website-sync", action="store_true", help="Save/push/resume bare BF16 checkpoints via bioflo.in.")
+    parser.add_argument("--resume", action="store_true", help="Resume from latest local/website checkpoint.")
     parser.add_argument("--smoke-test", action="store_true", help="Run end-to-end V6 smoke test & bf16 ckpt round-trip.")
     args = parser.parse_args()
 
@@ -385,6 +418,9 @@ def main() -> None:
             save_every=args.save_every,
             use_remat=True if args.remat else None,
             prefix_len=args.prefix_len,
+            model_name=args.model_name,
+            website_sync=args.website_sync,
+            resume=args.resume,
         )
 
 
