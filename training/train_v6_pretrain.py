@@ -32,6 +32,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from cerebro_core.model_registry import set_model_family
+from cerebro_core.sync.website_ckpt_sync import pull_and_load_ckpt, save_and_push_ckpt
 from src.byte_tokenizer import ByteTokenizerV6
 from src.jax.checkpoint import (
     infer_v6_config_from_checkpoint,
@@ -43,10 +45,8 @@ from src.jax.v6_model import init_params_v6, v6_full_forward_jax
 from src.v6_config import ModelConfigV6, PRESETS_V6
 from src.v6_three_head_blend import load_three_head_blend
 from src.v6_trimodal_blend import load_trimodal_blend
-from src.v6_website_sync import (
-    pull_and_resume_v6_checkpoint,
-    save_and_push_v6_checkpoint,
-)
+
+set_model_family("v6")
 
 
 def load_v6_config(
@@ -300,15 +300,22 @@ def run_training_loop(
     key = jax.random.PRNGKey(seed)
     start_step = 0
     if resume:
-        resumed = pull_and_resume_v6_checkpoint(
+        resumed = pull_and_load_ckpt(
             model_name=model_name,
             local_dir=ckpt_dir,
             try_remote=website_sync,
         )
         if resumed is not None:
-            params, buffers, config = resumed.params, resumed.buffers, resumed.config
+            raw_t = dict(resumed.tensors)
+            src_i = raw_t.pop("core.src_indices", None)
+            dst_i = raw_t.pop("core.dst_indices", None)
+            params = {k: jnp.asarray(v) for k, v in raw_t.items()}
+            if src_i is not None and dst_i is not None:
+                buffers = (jnp.asarray(src_i), jnp.asarray(dst_i))
+            else:
+                _, buffers = init_params_v6(key, config)
             start_step = int(resumed.step)
-            print(f"[resume] Loaded {model_name} from {resumed.ckpt_path} at step {start_step} (loss={resumed.loss:.4f})")
+            print(f"[resume] Loaded {model_name} via cerebro_core from {resumed.ckpt_path} at step {start_step} (loss={resumed.loss:.4f})")
         else:
             params, buffers = init_params_v6(key, config)
     else:
@@ -365,14 +372,16 @@ def run_training_loop(
             f"dc_ratio={float(aux['obs_ratio']):.2f}x C={c_budget} mod={tri_spec.modality} head={head_spec.target_head}"
         )
         if save_every > 0 and (step_idx % save_every == 0 or step_idx == start_step + steps):
-            save_and_push_v6_checkpoint(
-                params,
-                buffers,
-                config,
+            flat_tensors = dict(params)
+            flat_tensors["core.src_indices"] = buffers[0]
+            flat_tensors["core.dst_indices"] = buffers[1]
+            save_and_push_ckpt(
+                flat_tensors,
                 step=step_idx,
                 loss=last_loss,
                 model_name=model_name,
                 local_dir=ckpt_dir,
+                metadata={"vocab_size": config.vocab_size, **extract_loop_metadata(config)},
                 push_remote=website_sync,
                 async_push=True,
             )
