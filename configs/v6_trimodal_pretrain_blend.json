@@ -1,0 +1,237 @@
+{
+  "blend_name": "v6_trimodal_pretrain",
+  "description": "Trimodal (Text + Vision + Audio) 100% loss-bearing, zero-SFT contiguous pretraining blend for CerebroSpheroid V6. Trains all three modality heads (text embedding/byte-chunker, image_stem, audio_stem) simultaneously across 100% unlocked concentric shells.",
+  "invariants": {
+    "loss_bearing_tokens_pct": 100.0,
+    "sft_contamination": false,
+    "locked_shells": false,
+    "min_modality_share_per_stage": 0.12,
+    "tokenizer": "ByteTokenizerV6 (vocab_size=272)",
+    "randomize_loop_budget": true,
+    "loop_budget_choices": [1, 2, 3, 4, 5, 6, 7, 8],
+    "loop_budget_probs": [0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125]
+  },
+  "modality_buckets": {
+    "vision": {
+      "channels": 3,
+      "image_sizes": [224, 256, 384],
+      "default_image_size": 256,
+      "patch_size": 16,
+      "token_counts": [196, 256, 576],
+      "norm_range": [-1.0, 1.0]
+    },
+    "audio": {
+      "sample_rate_hz": 16000,
+      "kernel_size": 400,
+      "stride": 160,
+      "raw_hz": 100.0,
+      "target_token_buckets": [128, 256, 384],
+      "default_num_samples": 40960,
+      "norm_range": [-1.0, 1.0]
+    },
+    "text": {
+      "seq_len_buckets": [512, 1024, 2048, 4096],
+      "default_seq_len": 2048
+    },
+    "video": {
+      "channels": 3,
+      "default_frames": 4,
+      "image_size": 256,
+      "patch_size": 16,
+      "norm_range": [-1.0, 1.0],
+      "recommended_hf_datasets": ["HuggingFaceFV/finevideo", "lmms-lab/LLaVA-Video-178K"]
+    }
+  },
+  "sources": [
+    {
+      "tag": "fineweb_edu_text",
+      "modality": "text",
+      "hf_dataset": "HuggingFaceFW/fineweb-edu",
+      "hf_config": "sample-350BT",
+      "default_head_role": "draft",
+      "notes": "High-quality fluent prose for byte-chunking & language backbone."
+    },
+    {
+      "tag": "stack_edu_code",
+      "modality": "text",
+      "hf_dataset": "HuggingFaceTB/smollm-corpus",
+      "hf_config": "python-edu",
+      "default_head_role": "draft",
+      "notes": "Clean idiomatic Python & structured software code."
+    },
+    {
+      "tag": "wikipedia_facts",
+      "modality": "text",
+      "hf_dataset": "wikimedia/wikipedia",
+      "hf_config": "20231101.en",
+      "default_head_role": "verify",
+      "notes": "Dense factual entities & dates for DP-SBA open-book recall."
+    },
+    {
+      "tag": "finemath_4plus",
+      "modality": "text",
+      "hf_dataset": "HuggingFaceTB/finemath",
+      "hf_config": "finemath-4plus",
+      "default_head_role": "critique",
+      "notes": "Exact math derivations, proofs & quantitative reasoning."
+    },
+    {
+      "tag": "cosmopedia_v2",
+      "modality": "text",
+      "hf_dataset": "HuggingFaceTB/cosmopedia-v2",
+      "hf_config": "cosmopedia-v2",
+      "default_head_role": "critique",
+      "notes": "Pedagogical worked examples & conceptual explanations."
+    },
+    {
+      "tag": "pixmo_cap",
+      "modality": "vision",
+      "hf_dataset": "allenai/pixmo-cap",
+      "hf_config": null,
+      "default_head_role": "verify",
+      "notes": "Rich dense image captions for raw image_stem / SigLIP visual alignment."
+    },
+    {
+      "tag": "llava_lcs_558k",
+      "modality": "vision",
+      "hf_dataset": "liuhaotian/LLaVA-Pretrain",
+      "hf_config": null,
+      "default_head_role": "draft",
+      "notes": "High-volume image-text caption pairs for rapid visual grounding."
+    },
+    {
+      "tag": "sharegpt4v_recap",
+      "modality": "vision",
+      "hf_dataset": "Lin-Chen/ShareGPT4V",
+      "hf_config": null,
+      "default_head_role": "verify",
+      "notes": "Detailed descriptive captions spanning objects, layout, text & spatial relations."
+    },
+    {
+      "tag": "synthdog_ocr",
+      "modality": "vision",
+      "hf_dataset": "naver-clova-ix/synthdog-en",
+      "hf_config": null,
+      "default_head_role": "verify",
+      "notes": "OCR & dense visual text reading directly into byte-level text output."
+    },
+    {
+      "tag": "librispeech_960h",
+      "modality": "audio",
+      "hf_dataset": "openslr/librispeech_asr",
+      "hf_config": "all",
+      "default_head_role": "verify",
+      "notes": "Clean 16 kHz mono speech-to-text alignment (960 hours)."
+    },
+    {
+      "tag": "common_voice_en",
+      "modality": "audio",
+      "hf_dataset": "mozilla-foundation/common_voice_17_0",
+      "hf_config": "en",
+      "default_head_role": "draft",
+      "notes": "Diverse multi-accent & multi-speaker 16 kHz speech robustness."
+    },
+    {
+      "tag": "audiocaps_events",
+      "modality": "audio",
+      "hf_dataset": "dcase/audiocaps",
+      "hf_config": null,
+      "default_head_role": "verify",
+      "notes": "General environmental audio & acoustic event captions."
+    },
+    {
+      "tag": "clotho_wavcaps",
+      "modality": "audio",
+      "hf_dataset": "cvssp/WavCaps",
+      "hf_config": null,
+      "default_head_role": "critique",
+      "notes": "Broad acoustic scene descriptions, sound effects & multi-event reasoning."
+    }
+  ],
+  "stages": [
+    {
+      "name": "stage_1_foundations",
+      "progress_start": 0.0,
+      "progress_end": 0.35,
+      "modality_targets": { "text": 0.65, "vision": 0.20, "audio": 0.15 },
+      "source_weights": {
+        "fineweb_edu_text": 0.32,
+        "stack_edu_code": 0.10,
+        "wikipedia_facts": 0.10,
+        "finemath_4plus": 0.06,
+        "cosmopedia_v2": 0.07,
+        "pixmo_cap": 0.07,
+        "llava_lcs_558k": 0.07,
+        "sharegpt4v_recap": 0.04,
+        "synthdog_ocr": 0.02,
+        "librispeech_960h": 0.07,
+        "common_voice_en": 0.04,
+        "audiocaps_events": 0.02,
+        "clotho_wavcaps": 0.02
+      }
+    },
+    {
+      "name": "stage_2_grounding",
+      "progress_start": 0.35,
+      "progress_end": 0.65,
+      "modality_targets": { "text": 0.55, "vision": 0.25, "audio": 0.20 },
+      "source_weights": {
+        "fineweb_edu_text": 0.22,
+        "stack_edu_code": 0.10,
+        "wikipedia_facts": 0.10,
+        "finemath_4plus": 0.07,
+        "cosmopedia_v2": 0.06,
+        "pixmo_cap": 0.08,
+        "llava_lcs_558k": 0.06,
+        "sharegpt4v_recap": 0.06,
+        "synthdog_ocr": 0.05,
+        "librispeech_960h": 0.08,
+        "common_voice_en": 0.05,
+        "audiocaps_events": 0.04,
+        "clotho_wavcaps": 0.03
+      }
+    },
+    {
+      "name": "stage_3_multimodal_reasoning",
+      "progress_start": 0.65,
+      "progress_end": 0.85,
+      "modality_targets": { "text": 0.50, "vision": 0.27, "audio": 0.23 },
+      "source_weights": {
+        "fineweb_edu_text": 0.17,
+        "stack_edu_code": 0.09,
+        "wikipedia_facts": 0.08,
+        "finemath_4plus": 0.09,
+        "cosmopedia_v2": 0.07,
+        "pixmo_cap": 0.08,
+        "llava_lcs_558k": 0.05,
+        "sharegpt4v_recap": 0.07,
+        "synthdog_ocr": 0.07,
+        "librispeech_960h": 0.08,
+        "common_voice_en": 0.05,
+        "audiocaps_events": 0.05,
+        "clotho_wavcaps": 0.05
+      }
+    },
+    {
+      "name": "stage_4_anneal",
+      "progress_start": 0.85,
+      "progress_end": 1.0,
+      "modality_targets": { "text": 0.48, "vision": 0.28, "audio": 0.24 },
+      "source_weights": {
+        "fineweb_edu_text": 0.14,
+        "stack_edu_code": 0.09,
+        "wikipedia_facts": 0.08,
+        "finemath_4plus": 0.10,
+        "cosmopedia_v2": 0.07,
+        "pixmo_cap": 0.08,
+        "llava_lcs_558k": 0.04,
+        "sharegpt4v_recap": 0.08,
+        "synthdog_ocr": 0.08,
+        "librispeech_960h": 0.08,
+        "common_voice_en": 0.05,
+        "audiocaps_events": 0.06,
+        "clotho_wavcaps": 0.05
+      }
+    }
+  ]
+}
