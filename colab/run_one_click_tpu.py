@@ -95,10 +95,10 @@ def setup_colab_environment():
 
     # 5. Resolve Local Checkpoint Directory (Zero Google Drive dependency, synced directly to bioflo.in)
     if os.path.exists("/content"):
-        ckpt_dir = "/content/checkpoints/v5_small_scratch"
+        ckpt_dir = "/content/checkpoints/v6_small_scratch"
         print(f"📁 Checkpoint Destination: Colab Scratch Storage ({ckpt_dir})")
     else:
-        ckpt_dir = os.path.join(REPO_ROOT, "checkpoints", "v5_small_scratch")
+        ckpt_dir = os.path.join(REPO_ROOT, "checkpoints", "v6_small_scratch")
         print(f"📁 Checkpoint Destination: Local Directory ({ckpt_dir})")
 
     os.makedirs(ckpt_dir, exist_ok=True)
@@ -124,16 +124,16 @@ def main():
     }
     target_tokens = int(os.environ.get("TARGET_TOKENS", preset_token_budgets.get(preset, 10_000_000_000)))
     run_training(
-        preset=preset,                         # Model preset (default: v5_compact, ~1.34B total / ~1.14B active)
+        preset=preset,                         # Model preset (default: v6_compact, ~1.34B total / ~1.14B active)
         from_scratch=from_scratch,             # True: Clean start from Step 0; False: Resume
         auto_tune=True,                        # Adopts verified B=32, remat=True (192,360 tok/s on TPU v5 lite)
         force_tune=False,                      # Bypasses micro-benchmarks; adopts verified config
         effective_batch_size=256,              # Effective batch size (gradient accumulation over optimal micro-batch)
         save_interval=100,                     # Back up every 100 steps
-        target_tokens=target_tokens,           # Compute-optimal token budget (10B for v5_compact, 25B for v5_small, 30B for v5_base)
+        target_tokens=target_tokens,           # Compute-optimal token budget (10B for v6_compact, 25B for v6_small, 30B for v6_base)
         dataset_source=os.environ.get("DATASET_SOURCE", "pretrain"),  # Pure Contiguous Pretraining (SmolLM2 4-stage curriculum: 90/10 -> 75/20/5 -> 70/20/10 -> 58/24/14/4)
         elastic_window=False,                  # Pure contiguous 100% loss-bearing sequences (zero prompt masking)
-        thinking_cycles=4,                     # Matches v5_compact preset deliberation depth
+        thinking_cycles=4,                     # Matches v6_compact preset deliberation depth
         min_context_window=2048,               # Fixed 2048-token horizon from Step 0
         context_curriculum=False,              # Fixed 2048-token horizon (no window ramp)
         total_window=2048,                     # Max horizon

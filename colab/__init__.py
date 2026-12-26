@@ -14,6 +14,6 @@ Interactive notebooks and headless execution scripts for Google Colab environmen
 3. `run_one_click_tpu.py`:
    - Headless one-click execution script that configures runtime environment and triggers `training.train_v6_tpu_jax`.
 
-4. `distill_gemma_to_v5_small.py`:
+4. `distill_gemma_to_v6_small.py`:
    - End-to-end distillation pipeline transferring representations from Gemma 2 into CerebroSpheroid V6.
 """

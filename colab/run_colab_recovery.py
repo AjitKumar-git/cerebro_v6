@@ -11,11 +11,11 @@ to recalibrate CerebroSpheroid V5 from the t-1 bypass to pure autonomous deliber
 Key Guarantees:
 1. Telemetry Shield (Zero Graph Pollution):
    All training telemetry, intermediate loss curves, and checkpoints are synced
-   exclusively to the isolated temporary namespace: `v5_small_recovery` on bioflo.in.
-   The official `v5_small` production graph remains locked and pristine at Step 240,508.
+   exclusively to the isolated temporary namespace: `v6_small_recovery` on bioflo.in.
+   The official `v6_small` production graph remains locked and pristine at Step 240,508.
 
 2. Preemption & Asset Auto-Recovery:
-   If `checkpoints/v5_small_latest.pt` is not present in the local Colab filesystem,
+   If `checkpoints/v6_small_latest.pt` is not present in the local Colab filesystem,
    it automatically pulls the latest champion checkpoint directly from bioflo.in.
 
 3. Attenuated Dynamics:
@@ -25,8 +25,8 @@ Key Guarantees:
 
 4. Automated Production Graduation Gate:
    Once unassisted held-out evaluation loss reaches <= 2.85 across consecutive cycles:
-   - Updates `checkpoints/v5_small_latest.pt`.
-   - Mirrors latest and best weights to the official `v5_small` production slot on bioflo.in.
+   - Updates `checkpoints/v6_small_latest.pt`.
+   - Mirrors latest and best weights to the official `v6_small` production slot on bioflo.in.
    - Transmits graduation milestone record.
 
 Usage in Google Colab Notebook:
@@ -88,16 +88,16 @@ def parse_args():
         "--init_from_checkpoint",
         dest="init_from_checkpoint",
         type=str,
-        default="checkpoints/v5_small_latest.pt",
-        help="Path to initial foundation checkpoint (default: checkpoints/v5_small_latest.pt)",
+        default="checkpoints/v6_small_latest.pt",
+        help="Path to initial foundation checkpoint (default: checkpoints/v6_small_latest.pt)",
     )
     parser.add_argument(
         "--temp-model-tier",
         "--temp_model_tier",
         dest="temp_model_tier",
         type=str,
-        default="v5_small_recovery",
-        help="Temporary bioflo.in namespace for isolated telemetry (default: v5_small_recovery)",
+        default="v6_small_recovery",
+        help="Temporary bioflo.in namespace for isolated telemetry (default: v6_small_recovery)",
     )
     parser.add_argument(
         "--main-model-tier",
@@ -105,7 +105,7 @@ def parse_args():
         dest="main_model_tier",
         type=str,
         default="v6_small",
-        help="Production bioflo.in namespace updated only upon graduation (default: v5_small)",
+        help="Production bioflo.in namespace updated only upon graduation (default: v6_small)",
     )
     parser.add_argument(
         "--target-loss",
@@ -268,7 +268,7 @@ def ensure_foundation_checkpoint(ckpt_path: str, model_tier: str, force_pull: bo
 
     raise FileNotFoundError(
         f"Unable to locate base checkpoint {ckpt_path} locally or on bioflo.in. "
-        f"Please verify network access or place v5_small_latest.pt in checkpoints/."
+        f"Please verify network access or place v6_small_latest.pt in checkpoints/."
     )
 
 
@@ -339,8 +339,8 @@ def promote_graduated_checkpoint(
 
 def run_recovery(
     preset: str = "auto",
-    init_from_checkpoint: str = "checkpoints/v5_small_latest.pt",
-    temp_model_tier: str = "v5_small_recovery",
+    init_from_checkpoint: str = "checkpoints/v6_small_latest.pt",
+    temp_model_tier: str = "v6_small_recovery",
     main_model_tier: str = "v6_small",
     target_loss: float = 2.85,
     consistent_evals: int = 2,
