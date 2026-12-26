@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-DEPRECATED / LEGACY FORWARDING SHIM — use `training/train_v5_tpu_jax.py`.
-CerebroSpheroid V5: Colab TPU Runner (Forwarding Entrypoint)
+DEPRECATED / LEGACY FORWARDING SHIM — use `training/train_v6_tpu_jax.py`.
+CerebroSpheroid V6: Colab TPU Runner (Forwarding Entrypoint)
 ============================================================
 
 Delegates directly to `scripts.train_v5_small_colab_tpu` to maintain
