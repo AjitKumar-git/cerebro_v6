@@ -109,6 +109,31 @@ class JAXCerebroEngine:
         })
         return ModelConfigV6(**fields)
 
+    def _get_meta_prompt_len(self) -> Optional[int]:
+        """Reads training `prompt_len` from checkpoint metadata if recorded."""
+        meta = self.meta or {}
+        raw = meta.get("prompt_len")
+        if raw is None and isinstance(meta.get("args"), dict):
+            raw = meta["args"].get("prompt_len")
+        if raw is None:
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    def _should_use_full_prompt_deliberation(self, is_sft: bool, raw_prompt: bool) -> bool:
+        """Guards against enabling bidirectional full-prompt deliberation on `prompt_len=1` checkpoints."""
+        if (not is_sft) or raw_prompt:
+            return False
+        meta = self.meta or {}
+        if meta.get("full_prompt_deliberation") is False:
+            return False
+        p_len = self._get_meta_prompt_len()
+        if p_len is not None and p_len <= 1:
+            return False
+        return True
+
     def _is_sft_checkpoint(self) -> bool:
         """Detects whether the loaded model is an SFT / instruction-tuned checkpoint."""
         meta = self.meta or {}
@@ -351,11 +376,18 @@ class JAXCerebroEngine:
         elif (not is_sft) and (not raw_prompt) and bos_id is not None and prompt_ids[0] != int(bos_id):
             prompt_ids = [int(bos_id)] + prompt_ids
 
-        # Auto-align v5_micro SFT/GRPO checkpoints trained via training_rollout(prompt_len=128)
+        # Auto-align legacy v5_micro SFT/GRPO checkpoints trained via training_rollout(prompt_len=128)
+        # Skip rollout auto-enable when checkpoint metadata explicitly indicates prompt_len <= 1.
+        meta_prompt_len = self._get_meta_prompt_len()
         eff_rollout = (
             bool(use_rollout)
             if use_rollout is not None
-            else (is_sft and (("<|im_start|>" in prompt) or (not raw_prompt)) and int(getattr(self.config, "surface_dim", 0)) == 384)
+            else (
+                is_sft
+                and (meta_prompt_len is None or meta_prompt_len > 1)
+                and (("<|im_start|>" in prompt) or (not raw_prompt))
+                and int(getattr(self.config, "surface_dim", 0)) == 384
+            )
         )
         if eff_rollout:
             out_ids = self.generate_rollout_ids(
@@ -375,7 +407,7 @@ class JAXCerebroEngine:
                 repetition_penalty=repetition_penalty,
                 pad_id=pad_id,
                 thinking_cycles=thinking_cycles,
-                full_prompt_deliberation=is_sft and (not raw_prompt),
+                full_prompt_deliberation=self._should_use_full_prompt_deliberation(is_sft, raw_prompt),
             )[0].tolist()
 
         # Stop at EOS token
@@ -500,7 +532,7 @@ class JAXCerebroEngine:
             early_exit=bool(early_exit),
             consensus_k=consensus_k,
             answer_extractor_fn=answer_extractor_fn,
-            full_prompt_deliberation=is_sft and (not raw_prompt),
+            full_prompt_deliberation=self._should_use_full_prompt_deliberation(is_sft, raw_prompt),
         )
         res["n_samples"] = max(1, int(n_samples))
         if return_parsed:

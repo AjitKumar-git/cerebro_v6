@@ -32,6 +32,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from cerebro_core.jax.training_wrapper import (
+    V5LogTracker,
+    adamw_step,
+    clip_grads_by_global_norm,
+    cosine_lr,
+    format_memory_str,
+    get_host_rss_gb,
+)
 from cerebro_core.model_registry import set_model_family
 from cerebro_core.sync.website_ckpt_sync import pull_and_load_ckpt, save_and_push_ckpt
 from src.byte_tokenizer import ByteTokenizerV6
@@ -288,6 +296,7 @@ def run_training_loop(
     seed: int = 2026,
     use_remat: Optional[bool] = None,
     prefix_len: Optional[int] = None,
+    prefix_len_choices: Tuple[int, ...] = (0, 8, 16, 32),
     model_name: str = "v6_micro",
     website_sync: bool = False,
     resume: bool = False,
@@ -324,7 +333,7 @@ def run_training_loop(
     v = jax.tree_util.tree_map(jnp.zeros_like, params)
     b1, b2, eps = 0.9, 0.95, 1e-8
 
-    def _loss_fn(p, tok_ids, c_budget):
+    def _loss_fn(p, tok_ids, c_budget, p_len):
         logits, aux = v6_full_forward_jax(
             p,
             buffers,
@@ -332,7 +341,7 @@ def run_training_loop(
             config,
             loop_budget=c_budget,
             is_training=True,
-            prefix_len=prefix_len,
+            prefix_len=p_len,
             use_remat=use_remat,
         )
         shift_logits = logits[:, :-1, :].astype(jnp.float32)
@@ -346,16 +355,33 @@ def run_training_loop(
 
     last_loss = 0.0
     rk = jax.random.fold_in(key, 777)
-    for step_idx in range(start_step + 1, start_step + max(1, int(steps)) + 1):
-        progress = float(step_idx - 1) / float(max(1, start_step + steps))
+    end_step = start_step + max(1, int(steps))
+    tok_per_step = batch_size * seq_len
+    logger = V5LogTracker(
+        total_steps=end_step,
+        target_tokens=end_step * tok_per_step,
+        tokens_per_step=tok_per_step,
+        start_step=start_step,
+        scmer_lambda=0.0,
+    )
+    max_chunk_prefix = max(1, (seq_len // 4) - 1)
+    valid_prefix_choices = [int(p) for p in prefix_len_choices if 0 <= int(p) <= max_chunk_prefix] or [0]
+    for step_idx in range(start_step + 1, end_step + 1):
+        progress = float(step_idx - 1) / float(max(1, end_step))
         tri_spec = trimodal.sample(progress, rng=rng)
         head_spec = three_head.sample(progress, rng=rng)
         c_budget = int(tri_spec.loop_budget)
+        if prefix_len is not None:
+            step_prefix_len = int(prefix_len) if int(prefix_len) > 0 else None
+        else:
+            picked_p = int(rng.choice(valid_prefix_choices))
+            step_prefix_len = picked_p if picked_p > 0 else None
 
         rk, bk = jax.random.split(rk)
         tok_ids = jax.random.randint(bk, (batch_size, seq_len), 0, 256, dtype=jnp.int32)
 
-        (loss_val, aux), grads = jax.value_and_grad(_loss_fn, has_aux=True)(params, tok_ids, c_budget)
+        (loss_val, aux), grads = jax.value_and_grad(_loss_fn, has_aux=True)(params, tok_ids, c_budget, step_prefix_len)
+        gn = float(jnp.sqrt(sum(jnp.sum(jnp.square(x.astype(jnp.float32))) for x in jax.tree_util.tree_leaves(grads))))
         m = jax.tree_util.tree_map(lambda mi, g: b1 * mi + (1.0 - b1) * g, m, grads)
         v = jax.tree_util.tree_map(lambda vi, g: b2 * vi + (1.0 - b2) * g * g, v, grads)
         m_hat = jax.tree_util.tree_map(lambda mi: mi / (1.0 - b1 ** step_idx), m)
@@ -367,9 +393,18 @@ def run_training_loop(
             v_hat,
         )
         last_loss = float(loss_val)
+        logger.record_step()
         print(
-            f"[step {step_idx:04d}/{steps:04d}] loss={last_loss:.4f} ce={float(aux['ce_loss']):.4f} "
-            f"dc_ratio={float(aux['obs_ratio']):.2f}x C={c_budget} mod={tri_spec.modality} head={head_spec.target_head}"
+            logger.format_step(
+                step=step_idx,
+                loss=last_loss,
+                lr=lr,
+                grad_norm=gn,
+                loop_budget=c_budget,
+                dc_ratio=float(aux["obs_ratio"]),
+                extra={"P": step_prefix_len or 0},
+            )
+            + f" | Mod: {tri_spec.modality} | Head: {head_spec.target_head}"
         )
         if save_every > 0 and (step_idx % save_every == 0 or step_idx == start_step + steps):
             flat_tensors = dict(params)
