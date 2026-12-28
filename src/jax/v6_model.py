@@ -514,10 +514,10 @@ def init_params_v6(key: jax.random.PRNGKey, config: ModelConfigV6) -> Tuple[Dict
         params["core.laminar_in_gate"] = jnp.zeros(K - 1, dtype=jnp.float32)
         params["core.laminar_out_gate"] = jnp.zeros(K - 1, dtype=jnp.float32)
 
-    # 7. Optional Engram N-Gram Conditional Memory (Single Packed TPU Table + RMSNorm + -4.0 Sigmoid Gate)
-    if getattr(config, "use_engram", False):
-        engram_key = jax.random.fold_in(key, 2026)
-        params.update(init_engram_params_jax(engram_key, config))
+    # 7. Growable Engram per-shell specialization gates (single Engram architecture;
+    #    sensory encoding stays completely Engram-free — shards attach via growable_engram).
+    from .growable_engram import init_engram_shell_gates
+    params.update(init_engram_shell_gates(K, gate_init=-2.0))
 
     # 8. CerebroSpheroid V6 Pillar: H-Net Dynamic Byte Chunking (DC)
     if getattr(config, "use_hnet_dc", False):
@@ -669,6 +669,8 @@ def v6_full_forward_jax(
     max_chunks: Optional[int] = None,
     prefix_len: Optional[int] = None,
     use_remat: Optional[bool] = None,
+    engram_specs: Optional[Any] = None,
+    engram_shell_target_frac: float = 0.10,
 ) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray]]:
     """Native end-to-end CerebroSpheroid V6 forward pass uniting all pillars:
 
@@ -754,6 +756,36 @@ def v6_full_forward_jax(
         chunk_flux.reshape(bsz * _c_len, 1, config.surface_dim),
         (bsz * _c_len, config.num_shells, config.surface_dim),
     ).astype(st_dtype)
+    # 5a. Growable Engram Shell Access (ONLY Engram in V6; sensory encoding is Engram-free).
+    #     Single O(1) lookup broadcast to all K unlocked shells with learned per-shell gates
+    #     so ~10% specialize as lookup readers while the rest operate on their outputs.
+    _eg_sparsity_loss = jnp.array(0.0, dtype=jnp.float32)
+    _eg_shell_gates = jax.nn.sigmoid(
+        params.get("gengram.shell_gate_logits", jnp.full((config.num_shells,), -2.0, dtype=jnp.float32)).astype(jnp.float32)
+    )
+    _eg_last_idx = jnp.zeros((bsz, token_ids.shape[1]), dtype=jnp.int32)
+    if engram_specs and ("gengram.s0.table" in params):
+        from .growable_engram import (
+            apply_growable_engram_to_shells_jax,
+            lookup_growable_engram_jax,
+        )
+        _eg_specs_list = list(engram_specs)
+        _eg_raw, _eg_aux = lookup_growable_engram_jax(params, token_ids, _eg_specs_list)  # [B, L, D]
+        _eg_last_idx = _eg_aux[f"s{_eg_specs_list[-1].shard_id}_idx"]
+        if _eg_raw.shape[1] == _c_len:
+            _eg_aligned = _eg_raw
+        else:
+            # Strictly causal position mapping (every chunk c reads only bytes <= c * L / C_len)
+            _src_l = _eg_raw.shape[1]
+            _c_idx = jnp.clip((jnp.arange(_c_len, dtype=jnp.int32) * _src_l) // _c_len, 0, _src_l - 1)
+            _eg_aligned = _eg_raw[:, _c_idx, :]
+        init_state_4d, _eg_sparsity_loss, _eg_shell_gates = apply_growable_engram_to_shells_jax(
+            params,
+            init_state.reshape(bsz, _c_len, config.num_shells, config.surface_dim),
+            _eg_aligned,
+            target_frac=engram_shell_target_frac,
+        )
+        init_state = init_state_4d.reshape(bsz * _c_len, config.num_shells, config.surface_dim).astype(st_dtype)
     _auto_remat = bool(is_training and _c_len >= 64) if use_remat is None else bool(use_remat)
     core_state, ponder_cost, energy_loss = deliberate_cycles_jax(
         params,
@@ -834,6 +866,9 @@ def v6_full_forward_jax(
         "observed_compression_ratio": obs_ratio,
         "ponder_cost": ponder_cost,
         "energy_loss": energy_loss,
+        "engram_shell_sparsity_loss": _eg_sparsity_loss,
+        "engram_shell_gates": _eg_shell_gates,
+        "engram_last_idx": _eg_last_idx,
         "loop_budget": jnp.array(eff_budget, dtype=jnp.int32),
     }
     return logits, aux
@@ -1238,23 +1273,8 @@ def encode_sensory(
         layer_ks.append(z_kv)
         layer_vs.append(z_kv)
 
-    # Engram N-Gram Conditional Memory: single fused TPU gather ONCE per sequence step
-    # (never re-queried across thinking cycles or concentric shells -> zero 4x AllToAll overhead).
-    if "engram.table.weight" in params and (config is None or getattr(config, "use_engram", True)):
-        eg_toks = (
-            engram_token_ids
-            if engram_token_ids is not None
-            else (input_tokens_or_emb if input_tokens_or_emb.dtype in (jnp.int32, jnp.int64) else None)
-        )
-        if eg_toks is not None:
-            eg_res = compute_engram_residual_jax(
-                params,
-                eg_toks,
-                config=config,
-                prefix_tokens=prefix_tokens,
-                mesh=mesh,
-            )
-            flux = constrain_sharding(flux + eg_res.astype(flux.dtype), ("fsdp", None, None), mesh)
+    # Sensory encoding is strictly Engram-free in V6.
+    # Growable Engram lookup happens once and enters the concentric core shells via learned per-shell gates.
 
     # Stacked extra sensory layers (if num_sensory_layers > 1)
     num_sens_layers = getattr(config, "num_sensory_layers", 1) if config is not None else 1

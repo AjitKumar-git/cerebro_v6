@@ -135,6 +135,55 @@ def lookup_growable_engram_jax(
     return total, {"num_shards": jnp.array(len(specs), dtype=jnp.int32), **idx_map}
 
 
+def init_engram_shell_gates(
+    num_shells: int,
+    gate_init: float = -2.0,
+) -> Dict[str, jnp.ndarray]:
+    """Initialize learnable per-shell Engram reader gates `[K]` (all shells unlocked)."""
+    return {
+        "gengram.shell_gate_logits": jnp.full((int(num_shells),), float(gate_init), dtype=jnp.float32),
+    }
+
+
+def apply_growable_engram_to_shells_jax(
+    params: Dict[str, jnp.ndarray],
+    shell_state: jnp.ndarray,
+    engram_vec: jnp.ndarray,
+    *,
+    target_frac: float = 0.10,
+) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Broadcast a single fused Growable Engram lookup into all `K` shells with learned gates.
+
+    Every shell `0..K-1` starts with access to the lookup table (100% unlocked,
+    non-zero gradients everywhere). A soft sparsity penalty guides ~`target_frac`
+    (default 10%) of shells to specialize as lookup readers while the remaining
+    shells specialize for network memory over their outputs.
+
+    Args:
+        params: Dict containing `gengram.shell_gate_logits` `[K]`.
+        shell_state: `[B, C, K, D]` (or `[N, K, D]`) concentric shell states.
+        engram_vec: `[B, C, D]` (or `[N, D]`) lookup vectors aligned to positions.
+        target_frac: Target fraction of active lookup-reading shells (default `0.10`).
+
+    Returns:
+        updated_state: Same shape/dtype as `shell_state`.
+        sparsity_loss: Scalar `(mean(gates) - target_frac)^2` specialization loss.
+        gates: `[K]` sigmoid gate values in `(0, 1)`.
+    """
+    num_shells = shell_state.shape[-2]
+    logits = params.get(
+        "gengram.shell_gate_logits",
+        jnp.full((num_shells,), -2.0, dtype=jnp.float32),
+    ).astype(jnp.float32)
+    gates = jax.nn.sigmoid(logits)  # [K]
+    # Broadcast [..., 1, D] * [..., K, 1] -> [..., K, D]
+    g_shape = (1,) * (shell_state.ndim - 2) + (num_shells, 1)
+    delta = engram_vec.astype(jnp.float32)[..., None, :] * gates.reshape(g_shape)
+    updated = (shell_state.astype(jnp.float32) + delta).astype(shell_state.dtype)
+    sparsity_loss = jnp.square(jnp.mean(gates) - float(target_frac))
+    return updated, sparsity_loss, gates
+
+
 def compute_shard_utilization(
     visited_mask: jnp.ndarray,
     grow_threshold: float = 0.75,
