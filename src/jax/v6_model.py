@@ -770,7 +770,12 @@ def v6_full_forward_jax(
             lookup_growable_engram_jax,
         )
         _eg_specs_list = list(engram_specs)
-        _eg_raw, _eg_aux = lookup_growable_engram_jax(params, token_ids, _eg_specs_list)  # [B, L, D]
+        _eg_raw, _eg_aux = lookup_growable_engram_jax(
+            params,
+            token_ids,
+            _eg_specs_list,
+            chunk_boundaries=(_b_ste if use_dc else None),
+        )  # [B, L, D]
         _eg_last_idx = _eg_aux[f"s{_eg_specs_list[-1].shard_id}_idx"]
         if _eg_raw.shape[1] == _c_len:
             _eg_aligned = _eg_raw

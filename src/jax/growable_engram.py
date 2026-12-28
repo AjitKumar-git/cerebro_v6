@@ -151,12 +151,57 @@ def hash_bigrams_for_shard(token_ids: jnp.ndarray, spec: EngramShardSpec) -> jnp
     return hash_ngrams_for_shard(token_ids, spec)
 
 
+def hash_dc_chunk_ngrams_jax(
+    token_ids: jnp.ndarray,
+    chunk_boundaries: jnp.ndarray,
+    spec: EngramShardSpec,
+) -> jnp.ndarray:
+    """Strictly causal discrete hash over H-Net DC chunks (resetting at each `b_t > 0.5`).
+
+    Hashes every byte span inside the current H-Net DC chunk into a rolling chunk
+    signature, and combines it with `spec.hash_seed` so lookup rows align with
+    learned semantic chunks (~3-4x denser than raw byte bigrams) with zero future leak.
+    """
+    tok_u = token_ids.astype(jnp.uint32)  # [B, L]
+    bnd = (chunk_boundaries > 0.5)  # [B, L]
+    seed = jnp.uint32(spec.hash_seed & 0xFFFFFFFF)
+    fnv = jnp.uint32(16777619)
+    p1 = jnp.uint32(2654435761)
+    p2 = jnp.uint32(1315423911)
+    init_cur = jnp.full((tok_u.shape[0],), seed, dtype=jnp.uint32)
+    init_prev = jnp.full((tok_u.shape[0],), seed ^ p2, dtype=jnp.uint32)
+
+    def _scan_fn(carry, xs):
+        cur_h, prev_h = carry
+        tk, is_new = xs
+        # Start a new chunk hash at H-Net DC boundaries, shifting completed chunk into prev_h
+        new_prev = jnp.where(is_new, cur_h, prev_h)
+        started = (seed ^ (tk * p1)) * fnv
+        cont = (cur_h ^ (tk * p1)) * fnv
+        new_cur = jnp.where(is_new, started, cont)
+        combined = ((new_prev * p2) ^ new_cur)
+        combined = combined ^ (combined >> jnp.uint32(16))
+        return (new_cur, new_prev), combined
+
+    _, out_h = jax.lax.scan(
+        _scan_fn,
+        (init_cur, init_prev),
+        (tok_u.T, bnd.T),
+    )
+    return (out_h.T % jnp.uint32(spec.num_rows)).astype(jnp.int32)
+
+
 def lookup_growable_engram_jax(
     params: Dict[str, jnp.ndarray],
     token_ids: jnp.ndarray,
     specs: List[EngramShardSpec],
+    *,
+    chunk_boundaries: Optional[jnp.ndarray] = None,
 ) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray]]:
     """Gated O(1) lookup across all currently attached Engram growth shards.
+
+    When `chunk_boundaries` (`[B, L]` hard/soft H-Net DC boundary indicator) is
+    provided, hashes discrete **H-Net DC chunk spans** instead of raw bytes.
 
     Returns:
         engram_vec: `[B, L, head_dim]` summed gated retrieval vector.
@@ -169,7 +214,10 @@ def lookup_growable_engram_jax(
 
     for spec in specs:
         pfx = f"gengram.s{spec.shard_id}."
-        idx = hash_ngrams_for_shard(token_ids, spec)  # [B, L]
+        if chunk_boundaries is not None:
+            idx = hash_dc_chunk_ngrams_jax(token_ids, chunk_boundaries, spec)  # [B, L]
+        else:
+            idx = hash_ngrams_for_shard(token_ids, spec)  # [B, L]
         table = params[f"{pfx}table"].astype(jnp.float32)
         gate = jax.nn.sigmoid(params[f"{pfx}gate"].astype(jnp.float32))
         total = total + gate * table[idx]
