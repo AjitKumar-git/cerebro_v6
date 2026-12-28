@@ -50,6 +50,13 @@ class EngramShardSpec:
     num_rows: int
     head_dim: int
     hash_seed: int
+    ngram_order: int = 2
+
+
+# Progressive n-gram order per growth shard:
+# Shard 0 stores dense byte-bigrams; Shards 1+ unlock 3-gram / 4-gram / 5-gram capacity
+# so utilization does not plateau at the ~19k real-text byte-bigram ceiling.
+GROWABLE_SHARD_ORDERS: Tuple[int, ...] = (2, 3, 4, 4, 5, 5)
 
 
 def init_growable_engram_shard(
@@ -59,17 +66,25 @@ def init_growable_engram_shard(
     num_rows: Optional[int] = None,
     gate_init: float = -4.0,
     dtype: jnp.dtype = jnp.float32,
+    ngram_order: Optional[int] = None,
 ) -> Tuple[Dict[str, jnp.ndarray], EngramShardSpec]:
     """Initialize a single append-only Engram growth shard."""
     sid = int(shard_id)
     rows = int(num_rows) if num_rows is not None else int(GROWABLE_SHARD_PRIMES[sid % len(GROWABLE_SHARD_PRIMES)])
     seed = int(GROWABLE_SHARD_SEEDS[sid % len(GROWABLE_SHARD_SEEDS)])
+    order = int(ngram_order) if ngram_order is not None else int(GROWABLE_SHARD_ORDERS[min(sid, len(GROWABLE_SHARD_ORDERS) - 1)])
     pfx = f"gengram.s{sid}."
     params = {
         f"{pfx}table": jax.random.normal(key, (rows, head_dim), dtype=dtype) * 0.02,
         f"{pfx}gate": jnp.array(float(gate_init), dtype=jnp.float32),
     }
-    spec = EngramShardSpec(shard_id=sid, num_rows=rows, head_dim=int(head_dim), hash_seed=seed)
+    spec = EngramShardSpec(
+        shard_id=sid,
+        num_rows=rows,
+        head_dim=int(head_dim),
+        hash_seed=seed,
+        ngram_order=max(2, order),
+    )
     return params, spec
 
 
@@ -81,6 +96,7 @@ def append_growable_engram_shard(
     num_rows: Optional[int] = None,
     gate_init: float = -4.0,
     dtype: jnp.dtype = jnp.float32,
+    ngram_order: Optional[int] = None,
 ) -> Tuple[Dict[str, jnp.ndarray], List[EngramShardSpec]]:
     """Append a new Engram shard WITHOUT touching or remapping any existing shard."""
     next_id = len(specs)
@@ -92,20 +108,44 @@ def append_growable_engram_shard(
         num_rows=num_rows,
         gate_init=gate_init,
         dtype=dtype,
+        ngram_order=ngram_order,
     )
     merged = dict(params)
     merged.update(new_params)
     return merged, list(specs) + [new_spec]
 
 
-def hash_bigrams_for_shard(token_ids: jnp.ndarray, spec: EngramShardSpec) -> jnp.ndarray:
-    """Deterministic multiplicative-XOR bigram hash strictly scoped to `spec`."""
+def hash_ngrams_for_shard(token_ids: jnp.ndarray, spec: EngramShardSpec) -> jnp.ndarray:
+    """Strictly causal multiplicative-XOR n-gram hash scoped to `spec` (`order >= 2`).
+
+    Uses only tokens `t, t-1, ..., t-(order-1)` (left-padded with `token_ids[:, :1]`),
+    guaranteeing zero future token leakage.
+    """
+    order = max(2, int(getattr(spec, "ngram_order", 2)))
     t_curr = token_ids.astype(jnp.uint32)
-    t_prev = jnp.concatenate([t_curr[:, :1], t_curr[:, :-1]], axis=1)
-    s = jnp.uint32(spec.hash_seed & 0xFFFFFFFF)
-    h = (t_prev * jnp.uint32(1315423911)) ^ (t_curr * s)
+    h = jnp.uint32(spec.hash_seed & 0xFFFFFFFF)
+    multipliers = (
+        jnp.uint32(2654435761),
+        jnp.uint32(1315423911),
+        jnp.uint32(2246822519),
+        jnp.uint32(3266489917),
+        jnp.uint32(668265263),
+    )
+    for k in range(order):
+        if k == 0:
+            tk = t_curr
+        else:
+            pad = jnp.repeat(t_curr[:, :1], k, axis=1)
+            tk = jnp.concatenate([pad, t_curr[:, :-k]], axis=1)
+        m = multipliers[k % len(multipliers)]
+        h = (h ^ (tk * m)) * jnp.uint32(16777619)
     h = h ^ (h >> jnp.uint32(16))
     return (h % jnp.uint32(spec.num_rows)).astype(jnp.int32)
+
+
+def hash_bigrams_for_shard(token_ids: jnp.ndarray, spec: EngramShardSpec) -> jnp.ndarray:
+    """Backwards-compatible alias delegating to `hash_ngrams_for_shard`."""
+    return hash_ngrams_for_shard(token_ids, spec)
 
 
 def lookup_growable_engram_jax(
@@ -126,7 +166,7 @@ def lookup_growable_engram_jax(
 
     for spec in specs:
         pfx = f"gengram.s{spec.shard_id}."
-        idx = hash_bigrams_for_shard(token_ids, spec)  # [B, L]
+        idx = hash_ngrams_for_shard(token_ids, spec)  # [B, L]
         table = params[f"{pfx}table"].astype(jnp.float32)
         gate = jax.nn.sigmoid(params[f"{pfx}gate"].astype(jnp.float32))
         total = total + gate * table[idx]
