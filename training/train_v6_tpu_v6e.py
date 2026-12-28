@@ -562,8 +562,16 @@ def main() -> None:
             dt = (time.time() - t0) / 2.0
             return (bs * n_dev * args.seq_len) / max(1e-6, dt), dt * 1000.0
 
-        cands = (1, 2, 4, 8, 16) if "gpu" in devices[0].device_kind.lower() else (8, 16, 32, 64, 128)
+        if "tpu" in dev_kind:
+            cands = (8, 16, 32, 64, 128)
+        elif "t4" in dev_kind or "p100" in dev_kind:
+            cands = (2, 4, 8, 16)
+        else:
+            cands = (1, 2, 4, 8, 16)
         tune_res = auto_tune_batch_size(_bench_bs, candidates=cands, fallback_batch=args.batch_per_chip)
+        import gc
+        gc.collect()
+        jax.clear_caches()
         args.batch_per_chip = int(tune_res.batch_per_chip)
         global_batch = args.batch_per_chip * n_dev
         eff_batch = global_batch * args.grad_accum

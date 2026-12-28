@@ -117,22 +117,6 @@
       "notes": "Clean 16 kHz mono speech-to-text alignment (360h clean split)."
     },
     {
-      "tag": "common_voice_en",
-      "modality": "audio",
-      "hf_dataset": "mozilla-foundation/common_voice_17_0",
-      "hf_config": "en",
-      "default_head_role": "draft",
-      "notes": "Diverse multi-accent & multi-speaker 16 kHz speech robustness."
-    },
-    {
-      "tag": "audiocaps_events",
-      "modality": "audio",
-      "hf_dataset": "dcase/audiocaps",
-      "hf_config": null,
-      "default_head_role": "verify",
-      "notes": "General environmental audio & acoustic event captions."
-    },
-    {
       "tag": "clotho_wavcaps",
       "modality": "audio",
       "hf_dataset": "cvssp/WavCaps",
@@ -157,10 +141,8 @@
         "llava_lcs_558k": 0.07,
         "sharegpt4v_recap": 0.04,
         "synthdog_ocr": 0.02,
-        "librispeech_960h": 0.07,
-        "common_voice_en": 0.04,
-        "audiocaps_events": 0.02,
-        "clotho_wavcaps": 0.02
+        "librispeech_960h": 0.11,
+        "clotho_wavcaps": 0.04
       }
     },
     {
@@ -177,10 +159,8 @@
         "llava_lcs_558k": 0.06,
         "sharegpt4v_recap": 0.06,
         "synthdog_ocr": 0.05,
-        "librispeech_960h": 0.08,
-        "common_voice_en": 0.05,
-        "audiocaps_events": 0.04,
-        "clotho_wavcaps": 0.03
+        "librispeech_960h": 0.13,
+        "clotho_wavcaps": 0.07
       }
     },
     {
@@ -197,10 +177,8 @@
         "llava_lcs_558k": 0.05,
         "sharegpt4v_recap": 0.07,
         "synthdog_ocr": 0.07,
-        "librispeech_960h": 0.08,
-        "common_voice_en": 0.05,
-        "audiocaps_events": 0.05,
-        "clotho_wavcaps": 0.05
+        "librispeech_960h": 0.13,
+        "clotho_wavcaps": 0.10
       }
     },
     {
@@ -217,10 +195,8 @@
         "llava_lcs_558k": 0.04,
         "sharegpt4v_recap": 0.08,
         "synthdog_ocr": 0.08,
-        "librispeech_960h": 0.08,
-        "common_voice_en": 0.05,
-        "audiocaps_events": 0.06,
-        "clotho_wavcaps": 0.05
+        "librispeech_960h": 0.13,
+        "clotho_wavcaps": 0.11
       }
     }
   ]
