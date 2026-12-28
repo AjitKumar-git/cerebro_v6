@@ -155,7 +155,9 @@ def main() -> None:
     parser.add_argument("--scmer-margin", type=float, default=0.12)
     parser.add_argument("--clip-norm", type=float, default=1.0)
     parser.add_argument("--max-shards", type=int, default=6)
+    parser.add_argument("--engram-init-rows", type=int, default=65521, help="Initial Growable Engram Shard 0 rows (default: 65521 on TPU to reduce growth events)")
     parser.add_argument("--grow-threshold", type=float, default=0.75)
+    parser.add_argument("--xla-cache-dir", type=str, default="./checkpoints/xla_cache", help="Persistent JAX XLA compilation cache dir (zero recompile after restarts)")
     parser.add_argument("--prefix-choices", type=str, default="0,16,64")
     parser.add_argument("--engram-target-frac", type=float, default=0.10)
     parser.add_argument("--log-every", type=int, default=50)
@@ -177,6 +179,11 @@ def main() -> None:
     prefix_choices = tuple(int(x.strip()) for x in args.prefix_choices.split(",") if x.strip())
 
     os.makedirs(args.ckpt_dir, exist_ok=True)
+    if args.xla_cache_dir:
+        os.makedirs(args.xla_cache_dir, exist_ok=True)
+        jax.config.update("jax_compilation_cache_dir", args.xla_cache_dir)
+        jax.config.update("jax_persistent_cache_min_entry_size_bytes", -1)
+        jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
     print("=" * 80, flush=True)
     print(f"CerebroSpheroid V6 TPU Trainer | preset={args.preset} model={args.model_name}", flush=True)
     print(f"Devices: {n_dev}x {devices[0].device_kind} | batch={args.batch_per_chip}/chip x {n_dev} chips x {args.grad_accum} accum = {eff_batch}", flush=True)
@@ -198,7 +205,7 @@ def main() -> None:
     k_m, k_e, rk = jax.random.split(jax.random.PRNGKey(2026), 3)
     params, buffers = init_params_v6(k_m, cfg)
     ep, s0 = init_growable_engram_shard(
-        k_e, shard_id=0, head_dim=cfg.surface_dim, num_rows=16381, gate_init=-2.0
+        k_e, shard_id=0, head_dim=cfg.surface_dim, num_rows=args.engram_init_rows, gate_init=-2.0
     )
     params.update(ep)
     specs: List[EngramShardSpec] = [s0]
