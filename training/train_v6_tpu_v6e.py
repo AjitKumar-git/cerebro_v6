@@ -150,6 +150,7 @@ def main() -> None:
     parser.add_argument("--from-scratch", action="store_true", default=False)
     parser.add_argument("--target-tokens", type=int, default=25_000_000_000)
     parser.add_argument("--batch-per-chip", type=int, default=16)
+    parser.add_argument("--auto-tune", action=argparse.BooleanOptionalAction, default=False, help="Benchmark candidate batch-per-chip sizes via cerebro_core.autotune.quick_tune and select peak tok/s")
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--seq-len", type=int, default=512)
     parser.add_argument("--peak-lr", type=float, default=6e-4)
@@ -398,6 +399,41 @@ def main() -> None:
         if wait and th:
             th.join()
             print(f"[sync] Completed -> {path} ({os.path.getsize(path)/1024**2:.1f} MB)", flush=True)
+
+    if args.auto_tune:
+        from cerebro_core.autotune.quick_tune import auto_tune_batch_size
+
+        def _bench_bs(bs: int) -> Tuple[float, float]:
+            fn_b = jax.jit(
+                lambda p, bufs, xb: jax.value_and_grad(
+                    lambda pp, xx: v6_full_forward_jax(
+                        _cast_for_compute(pp), bufs, xx, cfg, loop_budget=2,
+                        engram_specs=tuple(specs), engram_shell_target_frac=args.engram_target_frac,
+                        engram_fast_dc_hash=use_fast_dc_hash, is_training=True,
+                    )[0].mean(),
+                    has_aux=False,
+                )(p, xb)
+            )
+            xb = jnp.ones((bs, args.seq_len), dtype=jnp.int32)
+            lv, _ = fn_b(params, buffers, xb)
+            jax.block_until_ready(lv)
+            t0 = time.time()
+            for _ in range(2):
+                lv, _ = fn_b(params, buffers, xb)
+                jax.block_until_ready(lv)
+            dt = (time.time() - t0) / 2.0
+            return (bs * n_dev * args.seq_len) / max(1e-6, dt), dt * 1000.0
+
+        cands = (1, 2, 4, 8, 16) if "gpu" in devices[0].device_kind.lower() else (8, 16, 32, 64, 128)
+        tune_res = auto_tune_batch_size(_bench_bs, candidates=cands, fallback_batch=args.batch_per_chip)
+        args.batch_per_chip = int(tune_res.batch_per_chip)
+        global_batch = args.batch_per_chip * n_dev
+        eff_batch = global_batch * args.grad_accum
+        tok_per_step = eff_batch * args.seq_len
+        total_steps = max(1, args.target_tokens // tok_per_step)
+        if args.max_steps > 0:
+            total_steps = min(total_steps, args.max_steps)
+        print(f"[autotune] Updated schedule: batch={args.batch_per_chip}/chip x {n_dev} = {eff_batch} | TotalSteps={total_steps:,}", flush=True)
 
     cur_step = start_step
     batch_iter = _make_batch_iterator(
