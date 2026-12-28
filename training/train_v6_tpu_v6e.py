@@ -48,6 +48,12 @@ from src.jax.growable_engram import (
 from src.jax.v6_model import init_params_v6, v6_full_forward_jax
 from src.v6_config import ModelConfigV6, PRESETS_V6
 from src.v6_three_head_blend import load_three_head_blend
+from src.v6_trimodal_blend import (
+    decode_audio_to_1d,
+    decode_image_to_nchw,
+    extract_caption_text,
+    load_trimodal_blend,
+)
 
 set_model_family("v6")
 
@@ -59,40 +65,152 @@ def _make_batch_iterator(
     global_batch: int,
     seq_len: int,
     get_prog,
+    *,
+    trimodal: bool = False,
+    image_size: int = 256,
+    audio_samples: int = 40960,
+    allow_synthetic_mm: bool = False,
 ):
     iters: Dict[str, Any] = {}
     if hf_token:
         from datasets import load_dataset
         for tag, src in blend.sources.items():
             try:
+                cfg_name = getattr(src, "hf_config", None)
                 iters[tag] = iter(
-                    load_dataset(src.hf_dataset, split="train", streaming=True, token=hf_token)
+                    load_dataset(
+                        src.hf_dataset,
+                        name=cfg_name,
+                        split="train",
+                        streaming=True,
+                        token=hf_token,
+                    )
                 )
-                print(f"[data] Streaming: {src.hf_dataset}", flush=True)
+                print(f"[data] Streaming ({getattr(src, 'modality', 'text')}): {src.hf_dataset}", flush=True)
             except Exception as exc:
                 print(f"[data] Skipped {src.hf_dataset}: {exc}", flush=True)
-    buf: List[int] = []
+    text_buf: List[int] = []
+    vis_buf: List[Tuple[np.ndarray, List[int]]] = []
+    aud_buf: List[Tuple[np.ndarray, List[int]]] = []
     srng = random.Random(123)
-    fallback_ids = tok.encode("CerebroSpheroid V6 byte-level pretraining. " * 64)[:seq_len]
+    mm_rng = np.random.default_rng(123)
+    fallback_ids = tok.encode("CerebroSpheroid V6 trimodal byte-level pretraining. " * 64)[:seq_len]
     fallback = np.asarray([fallback_ids] * global_batch, dtype=np.int32)
     need = global_batch * seq_len
-    while True:
-        if not iters:
-            yield fallback
-            continue
-        weights = blend.get_stage(get_prog()).source_weights
-        tags = list(iters.keys())
+
+    def _pad_toks(ids: List[int]) -> List[int]:
+        if len(ids) >= seq_len:
+            return ids[:seq_len]
+        return ids + [tok.pad_token_id] * (seq_len - len(ids))
+
+    def _pull_row_for_modality(mod: str) -> bool:
+        stage = blend.get_stage(get_prog())
+        weights = stage.source_weights
+        tags = [t for t in iters if getattr(blend.sources.get(t), "modality", "text") == mod]
+        if not tags:
+            return False
         tag = srng.choices(tags, weights=[weights.get(t, 0.1) for t in tags], k=1)[0]
         row = next(iters[tag], None)
         if not row:
-            continue
-        txt = row.get("text") or row.get("content") or row.get("code") or ""
+            return False
+        txt = extract_caption_text(row)
+        if mod == "vision":
+            img = decode_image_to_nchw(row.get("image") or row.get("img"), target_size=image_size)
+            if img is not None and txt:
+                vis_buf.append((img, _pad_toks(tok.encode(txt, add_eos=True))))
+                return True
+            return False
+        if mod == "audio":
+            wav = decode_audio_to_1d(row.get("audio"), target_samples=audio_samples)
+            if wav is not None and txt:
+                aud_buf.append((wav, _pad_toks(tok.encode(txt, add_eos=True))))
+                return True
+            return False
         if txt:
-            buf.extend(tok.encode(str(txt), add_eos=True))
-        while len(buf) >= need:
-            chunk = np.asarray(buf[:need], dtype=np.int32).reshape(global_batch, seq_len)
-            buf = buf[need:]
-            yield chunk
+            text_buf.extend(tok.encode(str(txt), add_eos=True))
+            return True
+        return False
+
+    while True:
+        if not iters:
+            if trimodal and allow_synthetic_mm:
+                pick = srng.choice(["text", "vision", "audio"])
+                if pick == "vision":
+                    syn_img = mm_rng.uniform(-1.0, 1.0, size=(global_batch, 3, image_size, image_size)).astype(np.float32)
+                    yield fallback, syn_img, None, "vision"
+                elif pick == "audio":
+                    syn_aud = mm_rng.uniform(-1.0, 1.0, size=(global_batch, audio_samples)).astype(np.float32)
+                    yield fallback, None, syn_aud, "audio"
+                else:
+                    yield fallback, None, None, "text"
+            else:
+                yield fallback, None, None, "text"
+            continue
+
+        if not trimodal:
+            _pull_row_for_modality("text")
+            while len(text_buf) >= need:
+                chunk = np.asarray(text_buf[:need], dtype=np.int32).reshape(global_batch, seq_len)
+                text_buf = text_buf[need:]
+                yield chunk, None, None, "text"
+            continue
+
+        stage = blend.get_stage(get_prog())
+        mod_targets = stage.modality_targets
+        avail_mods = []
+        avail_w = []
+        for mod in ("text", "vision", "audio"):
+            has_stream = any(getattr(blend.sources.get(t), "modality", "text") == mod for t in iters)
+            if has_stream or allow_synthetic_mm:
+                avail_mods.append(mod)
+                avail_w.append(float(mod_targets.get(mod, 0.2)))
+        target_mod = srng.choices(avail_mods, weights=avail_w, k=1)[0]
+
+        if target_mod == "vision":
+            if any(getattr(blend.sources.get(t), "modality", "text") == "vision" for t in iters):
+                for _ in range(global_batch * 4):
+                    if len(vis_buf) >= global_batch:
+                        break
+                    _pull_row_for_modality("vision")
+            if len(vis_buf) >= global_batch:
+                batch_items = vis_buf[:global_batch]
+                vis_buf = vis_buf[global_batch:]
+                imgs = np.stack([x[0] for x in batch_items], axis=0).astype(np.float32)
+                toks = np.asarray([x[1] for x in batch_items], dtype=np.int32)
+                yield toks, imgs, None, "vision"
+                continue
+            if allow_synthetic_mm:
+                syn_img = mm_rng.uniform(-1.0, 1.0, size=(global_batch, 3, image_size, image_size)).astype(np.float32)
+                yield fallback, syn_img, None, "vision"
+                continue
+
+        if target_mod == "audio":
+            if any(getattr(blend.sources.get(t), "modality", "text") == "audio" for t in iters):
+                for _ in range(global_batch * 4):
+                    if len(aud_buf) >= global_batch:
+                        break
+                    _pull_row_for_modality("audio")
+            if len(aud_buf) >= global_batch:
+                batch_items = aud_buf[:global_batch]
+                aud_buf = aud_buf[global_batch:]
+                wavs = np.stack([x[0] for x in batch_items], axis=0).astype(np.float32)
+                toks = np.asarray([x[1] for x in batch_items], dtype=np.int32)
+                yield toks, None, wavs, "audio"
+                continue
+            if allow_synthetic_mm:
+                syn_aud = mm_rng.uniform(-1.0, 1.0, size=(global_batch, audio_samples)).astype(np.float32)
+                yield fallback, None, syn_aud, "audio"
+                continue
+
+        # Default / text batch
+        for _ in range(global_batch * 4):
+            if len(text_buf) >= need:
+                break
+            _pull_row_for_modality("text")
+        while len(text_buf) >= need:
+            chunk = np.asarray(text_buf[:need], dtype=np.int32).reshape(global_batch, seq_len)
+            text_buf = text_buf[need:]
+            yield chunk, None, None, "text"
 
 
 def _replicate(tree: Any, n_dev: int) -> Any:
@@ -171,6 +289,10 @@ def main() -> None:
     parser.add_argument("--compute-dtype", type=str, default="bfloat16", choices=["bfloat16", "float32"], help="Forward/backward activation & 2D+ weight dtype (FP32 master weights & AdamW kept)")
     parser.add_argument("--util-every", type=int, default=0, help="Host-sync interval for Engram utilization tracking (0 = match log-every, eliminates per-step stalls)")
     parser.add_argument("--prefix-choices", type=str, default="0,16,64")
+    parser.add_argument("--trimodal", action=argparse.BooleanOptionalAction, default=True, help="Enable trimodal (text + image + audio) pretraining blend so image_stem, audio_stem, and perceptual.* train from Step 0")
+    parser.add_argument("--image-size", type=int, default=256, help="Static RGB image resolution [3, H, W] for trimodal vision batches")
+    parser.add_argument("--audio-samples", type=int, default=40960, help="Static 16 kHz mono PCM waveform length for trimodal audio batches")
+    parser.add_argument("--allow-synthetic-mm", action=argparse.BooleanOptionalAction, default=False, help="Allow synthetic image/audio fallback tensors when offline or HF vision/audio streams are unavailable")
     parser.add_argument("--engram-target-frac", type=float, default=0.10)
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--save-every", type=int, default=500)
@@ -212,9 +334,10 @@ def main() -> None:
     except Exception as exc:
         print(f"[auth] HF token skipped: {exc}", flush=True)
 
-    cfg = ModelConfigV6(**PRESETS_V6[args.preset], use_engram=False, thinking_bptt_cycles=2)
+    cfg = ModelConfigV6(**PRESETS_V6[args.preset], use_engram=False, thinking_bptt_cycles=2, enable_multimodal=True)
     tok = ByteTokenizerV6()
-    blend = load_three_head_blend()
+    blend = load_trimodal_blend() if args.trimodal else load_three_head_blend()
+    print(f"[blend] mode={'trimodal (text+vision+audio)' if args.trimodal else 'text-only'} | img={args.image_size}px | aud={args.audio_samples}smp", flush=True)
 
     k_m, k_e, rk = jax.random.split(jax.random.PRNGKey(2026), 3)
     params, buffers = init_params_v6(k_m, cfg)
@@ -308,14 +431,16 @@ def main() -> None:
             tree,
         )
 
-    def _compile_step(active_specs: Tuple[EngramShardSpec, ...], c: int, p_len: int):
-        def _loss_fn(p, bufs, x):
+    def _compile_step(active_specs: Tuple[EngramShardSpec, ...], c: int, p_len: int, has_img: bool, has_aud: bool):
+        def _loss_fn(p, bufs, x, img, aud):
             p_fwd = _cast_for_compute(p)
             logits, aux = v6_full_forward_jax(
                 p_fwd,
                 bufs,
                 x,
                 cfg,
+                images=(img if has_img else None),
+                audio=(aud if has_aud else None),
                 loop_budget=c,
                 prefix_len=(p_len if p_len > 0 else None),
                 engram_specs=active_specs,
@@ -343,13 +468,16 @@ def main() -> None:
             return total, (reg, aux["observed_compression_ratio"], aux["engram_last_idx"], aux["engram_shell_gates"])
 
         @functools.partial(jax.pmap, axis_name="dp", donate_argnums=(0, 2, 3))
-        def _step_fn(p, bufs, ms, vs, x_batch, step_arr, lr_arr):
+        def _step_fn(p, bufs, ms, vs, x_batch, img_batch, aud_batch, step_arr, lr_arr):
             if args.grad_accum <= 1:
-                (loss_v, (reg_v, dc_v, last_idx, sgates)), grads = jax.value_and_grad(_loss_fn, has_aux=True)(p, bufs, x_batch)
+                (loss_v, (reg_v, dc_v, last_idx, sgates)), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
+                    p, bufs, x_batch, img_batch, aud_batch
+                )
             else:
-                def _accum_body(carry, xb):
+                def _accum_body(carry, xb_tup):
+                    xb, ib, ab = xb_tup
                     g_acc, l_acc, r_acc, d_acc, _ = carry
-                    (lv, (rv, dv, lidx, sg)), g = jax.value_and_grad(_loss_fn, has_aux=True)(p, bufs, xb)
+                    (lv, (rv, dv, lidx, sg)), g = jax.value_and_grad(_loss_fn, has_aux=True)(p, bufs, xb, ib, ab)
                     g_acc = jax.tree_util.tree_map(lambda a, b: a + b, g_acc, g)
                     return (g_acc, l_acc + lv, r_acc + rv, d_acc + dv, lidx), sg
 
@@ -358,7 +486,7 @@ def main() -> None:
                 (g_sum, l_sum, r_sum, d_sum, last_idx), sg_hist = jax.lax.scan(
                     _accum_body,
                     (init_g, jnp.float32(0.0), jnp.float32(0.0), jnp.float32(0.0), init_lidx),
-                    x_batch,
+                    (x_batch, img_batch, aud_batch),
                 )
                 inv = jnp.float32(1.0 / args.grad_accum)
                 grads = jax.tree_util.tree_map(lambda g: g * inv, g_sum)
@@ -437,38 +565,56 @@ def main() -> None:
 
     cur_step = start_step
     batch_iter = _make_batch_iterator(
-        blend, tok, hf_token, eff_batch, args.seq_len, lambda: min(1.0, cur_step / max(1, total_steps))
+        blend,
+        tok,
+        hf_token,
+        eff_batch,
+        args.seq_len,
+        lambda: min(1.0, cur_step / max(1, total_steps)),
+        trimodal=args.trimodal,
+        image_size=args.image_size,
+        audio_samples=args.audio_samples,
+        allow_synthetic_mm=args.allow_synthetic_mm,
     )
     visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_)
     logger = V5LogTracker(
         total_steps, args.target_tokens, tok_per_step, start_step, args.scmer_lambda, args.scmer_margin
     )
     rng = random.Random(42)
-    cache: Dict[Tuple[int, int, int], Any] = {}
+    cache: Dict[Tuple[int, int, int, bool, bool], Any] = {}
     last_loss = 0.0
     util_every = args.util_every if args.util_every > 0 else max(1, args.log_every)
     util = 0.0
     grow = False
+    dummy_img_shape = (n_dev, args.grad_accum, args.batch_per_chip, 1) if args.grad_accum > 1 else (n_dev, args.batch_per_chip, 1)
+    dummy_img_rep = jnp.zeros(dummy_img_shape, dtype=jnp.float32)
 
     for step_i in range(start_step + 1, total_steps + 1):
         cur_step = step_i
         c = int(rng.choice(cfg.loop_budget_choices))
         p_len = int(rng.choice(prefix_choices))
-        ck = (len(specs), c, p_len)
-        if ck not in cache:
-            cache[ck] = _compile_step(tuple(specs), c, p_len)
 
-        raw_batch = next(batch_iter)
+        raw_batch, raw_img, raw_aud, mod_name = next(batch_iter)
+        has_img = raw_img is not None
+        has_aud = raw_aud is not None
+        ck = (len(specs), c, p_len, has_img, has_aud)
+        if ck not in cache:
+            cache[ck] = _compile_step(tuple(specs), c, p_len, has_img, has_aud)
+
         if args.grad_accum > 1:
             batch = raw_batch.reshape(n_dev, args.grad_accum, args.batch_per_chip, args.seq_len)
+            img_b = jnp.asarray(raw_img.reshape(n_dev, args.grad_accum, args.batch_per_chip, 3, args.image_size, args.image_size)) if has_img else dummy_img_rep
+            aud_b = jnp.asarray(raw_aud.reshape(n_dev, args.grad_accum, args.batch_per_chip, args.audio_samples)) if has_aud else dummy_img_rep
         else:
             batch = raw_batch.reshape(n_dev, args.batch_per_chip, args.seq_len)
+            img_b = jnp.asarray(raw_img.reshape(n_dev, args.batch_per_chip, 3, args.image_size, args.image_size)) if has_img else dummy_img_rep
+            aud_b = jnp.asarray(raw_aud.reshape(n_dev, args.batch_per_chip, args.audio_samples)) if has_aud else dummy_img_rep
         lr_now = cosine_lr(step_i, total_steps, args.warmup_steps, args.peak_lr, args.min_lr)
         step_rep = jnp.full((n_dev,), step_i, dtype=jnp.int32)
         lr_rep = jnp.full((n_dev,), lr_now, dtype=jnp.float32)
 
         rep_params, rep_m, rep_v, lv, reg_v, dc_v, last_idx, sgates, gn, clipped = cache[ck](
-            rep_params, rep_buffers, rep_m, rep_v, jnp.asarray(batch), step_rep, lr_rep
+            rep_params, rep_buffers, rep_m, rep_v, jnp.asarray(batch), img_b, aud_b, step_rep, lr_rep
         )
         need_log = (step_i == start_step + 1 or step_i % args.log_every == 0 or step_i == total_steps)
         need_save = (args.save_every > 0 and step_i % args.save_every == 0)
@@ -500,7 +646,7 @@ def main() -> None:
                     scmer=last_reg,
                     engram_shards=len(specs),
                     engram_util=util,
-                    extra={"P": p_len, "EG": sg_vals},
+                    extra={"P": p_len, "M": mod_name, "EG": sg_vals},
                 ),
                 flush=True,
             )

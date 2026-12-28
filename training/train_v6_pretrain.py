@@ -297,6 +297,9 @@ def run_training_loop(
     use_remat: Optional[bool] = None,
     prefix_len: Optional[int] = None,
     prefix_len_choices: Tuple[int, ...] = (0, 8, 16, 32),
+    trimodal: bool = True,
+    image_size: int = 128,
+    audio_samples: int = 16000,
     model_name: str = "v6_micro",
     website_sync: bool = False,
     resume: bool = False,
@@ -333,12 +336,14 @@ def run_training_loop(
     v = jax.tree_util.tree_map(jnp.zeros_like, params)
     b1, b2, eps = 0.9, 0.95, 1e-8
 
-    def _loss_fn(p, tok_ids, c_budget, p_len):
+    def _loss_fn(p, tok_ids, images, audio, c_budget, p_len):
         logits, aux = v6_full_forward_jax(
             p,
             buffers,
             tok_ids,
             config,
+            images=images,
+            audio=audio,
             loop_budget=c_budget,
             is_training=True,
             prefix_len=p_len,
@@ -377,10 +382,22 @@ def run_training_loop(
             picked_p = int(rng.choice(valid_prefix_choices))
             step_prefix_len = picked_p if picked_p > 0 else None
 
-        rk, bk = jax.random.split(rk)
+        rk, bk, ik, ak = jax.random.split(rk, 4)
         tok_ids = jax.random.randint(bk, (batch_size, seq_len), 0, 256, dtype=jnp.int32)
+        step_images = (
+            jax.random.uniform(ik, (batch_size, 3, image_size, image_size), minval=-1.0, maxval=1.0)
+            if (trimodal and tri_spec.modality == "vision")
+            else None
+        )
+        step_audio = (
+            jax.random.uniform(ak, (batch_size, audio_samples), minval=-1.0, maxval=1.0)
+            if (trimodal and tri_spec.modality == "audio")
+            else None
+        )
 
-        (loss_val, aux), grads = jax.value_and_grad(_loss_fn, has_aux=True)(params, tok_ids, c_budget, step_prefix_len)
+        (loss_val, aux), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
+            params, tok_ids, step_images, step_audio, c_budget, step_prefix_len
+        )
         gn = float(jnp.sqrt(sum(jnp.sum(jnp.square(x.astype(jnp.float32))) for x in jax.tree_util.tree_leaves(grads))))
         m = jax.tree_util.tree_map(lambda mi, g: b1 * mi + (1.0 - b1) * g, m, grads)
         v = jax.tree_util.tree_map(lambda vi, g: b2 * vi + (1.0 - b2) * g * g, v, grads)
@@ -434,6 +451,9 @@ def main() -> None:
     parser.add_argument("--seq-len", type=int, default=64, help="Sequence length.")
     parser.add_argument("--save-every", type=int, default=50, help="Checkpoint interval.")
     parser.add_argument("--prefix-len", type=int, default=None, help="Optional Gated Bidir KV Builder prefix length.")
+    parser.add_argument("--trimodal", action=argparse.BooleanOptionalAction, default=True, help="Pass image/audio tensors alongside text during pretraining.")
+    parser.add_argument("--image-size", type=int, default=128, help="Static RGB image size [3, H, W] for trimodal steps.")
+    parser.add_argument("--audio-samples", type=int, default=16000, help="Static 16 kHz mono audio length for trimodal steps.")
     parser.add_argument("--remat", action="store_true", help="Force gradient checkpointing in deliberation loop.")
     parser.add_argument("--model-name", type=str, default="v6_micro", help="Website checkpoint namespace.")
     parser.add_argument("--website-sync", action="store_true", help="Save/push/resume bare BF16 checkpoints via bioflo.in.")
@@ -462,6 +482,9 @@ def main() -> None:
             save_every=args.save_every,
             use_remat=True if args.remat else None,
             prefix_len=args.prefix_len,
+            trimodal=args.trimodal,
+            image_size=args.image_size,
+            audio_samples=args.audio_samples,
             model_name=args.model_name,
             website_sync=args.website_sync,
             resume=args.resume,

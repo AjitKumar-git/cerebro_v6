@@ -206,6 +206,95 @@ def pad_or_crop_audio_1d(
     return np.clip(out, -1.0, 1.0)
 
 
+def decode_image_to_nchw(
+    img_obj: Any,
+    target_size: int = 256,
+) -> Optional[np.ndarray]:
+    """Convert a PIL image or HWC/CHW ndarray into static `[3, target_size, target_size]` float32 in `[-1, 1]`."""
+    if img_obj is None:
+        return None
+    try:
+        # Handle PIL.Image without hard dependency on Pillow
+        if hasattr(img_obj, "convert") and hasattr(img_obj, "resize"):
+            pil = img_obj.convert("RGB").resize((target_size, target_size))
+            arr = np.asarray(pil, dtype=np.float32) / 127.5 - 1.0  # [H, W, 3]
+            return np.clip(arr.transpose(2, 0, 1), -1.0, 1.0)
+        arr = np.asarray(img_obj, dtype=np.float32)
+        if arr.ndim == 2:
+            arr = np.stack([arr, arr, arr], axis=0)
+        elif arr.ndim == 3 and arr.shape[-1] in (1, 3, 4) and arr.shape[0] != 3:
+            if arr.shape[-1] == 1:
+                arr = np.repeat(arr, 3, axis=-1)
+            elif arr.shape[-1] == 4:
+                arr = arr[:, :, :3]
+            arr = arr.transpose(2, 0, 1)
+        if arr.ndim != 3 or arr.shape[0] != 3:
+            return None
+        if arr.max() > 1.5 or arr.min() >= 0.0:
+            scale = 127.5 if arr.max() > 1.5 else 0.5
+            arr = arr / scale - 1.0
+        return pad_or_crop_image_nchw(arr, target_size=target_size)
+    except Exception:
+        return None
+
+
+def decode_audio_to_1d(
+    audio_obj: Any,
+    target_samples: int = 40960,
+    target_sr: int = 16000,
+) -> Optional[np.ndarray]:
+    """Convert an HF audio dict (`{'array': ..., 'sampling_rate': ...}`) or 1D array to `[target_samples]` float32."""
+    if audio_obj is None:
+        return None
+    try:
+        sr = target_sr
+        if isinstance(audio_obj, dict) and "array" in audio_obj:
+            arr = np.asarray(audio_obj["array"], dtype=np.float32)
+            sr = int(audio_obj.get("sampling_rate", target_sr) or target_sr)
+        else:
+            arr = np.asarray(audio_obj, dtype=np.float32)
+        if arr.ndim == 2:
+            # Downmix stereo -> mono
+            arr = arr.mean(axis=0 if arr.shape[0] <= 2 else -1)
+        arr = arr.reshape(-1)
+        if arr.size == 0:
+            return None
+        if sr > 0 and sr != target_sr:
+            new_len = max(1, int(round(arr.shape[0] * (float(target_sr) / float(sr)))))
+            arr = np.interp(
+                np.linspace(0.0, 1.0, new_len, dtype=np.float32),
+                np.linspace(0.0, 1.0, arr.shape[0], dtype=np.float32),
+                arr,
+            ).astype(np.float32)
+        peak = float(np.max(np.abs(arr)))
+        if peak > 1.0:
+            arr = arr / peak
+        return pad_or_crop_audio_1d(arr, target_samples=target_samples)
+    except Exception:
+        return None
+
+
+def extract_caption_text(row: Dict[str, Any]) -> str:
+    """Extract paired text/caption/transcript string from heterogeneous HF dataset rows."""
+    for key in ("text", "caption", "sentence", "transcript", "ground_truth", "content", "code"):
+        val = row.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+        if isinstance(val, list) and val and isinstance(val[0], str):
+            return " ".join(s for s in val if s).strip()
+    convs = row.get("conversations")
+    if isinstance(convs, list):
+        parts: List[str] = []
+        for turn in convs:
+            if isinstance(turn, dict):
+                v = turn.get("value") or turn.get("content") or ""
+                if isinstance(v, str) and v.strip():
+                    parts.append(v.strip())
+        if parts:
+            return " ".join(parts)
+    return ""
+
+
 def load_trimodal_blend(
     config_path: Optional[str | Path] = None,
 ) -> TrimodalBlendScheduler:

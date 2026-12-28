@@ -596,7 +596,7 @@ def encode_image_stem(
     """
     w_conv = params["image_stem.conv.weight"]  # [v_dim, 3, p_size, p_size] (OIHW)
     out = lax.conv_general_dilated(
-        lhs=images,
+        lhs=images.astype(w_conv.dtype),
         rhs=w_conv,
         window_strides=(patch_size, patch_size),
         padding="VALID",
@@ -622,7 +622,7 @@ def encode_audio_stem(
     w_conv = params["audio_stem.conv.weight"]  # [audio_dim, 1, kernel_size] (OIW)
     pad = kernel_size // 2
     out = lax.conv_general_dilated(
-        lhs=audio,
+        lhs=audio.astype(w_conv.dtype),
         rhs=w_conv,
         window_strides=(stride,),
         padding=[(pad, pad)],
@@ -895,7 +895,8 @@ def project_perceptual(
     RMSNorm(v_dim) -> Linear(v_dim, s_dim) -> SwiGLU(s_dim) -> RMSNorm(s_dim)
     """
     h = rms_norm(perceptual_flux, params["perceptual.norm_in.weight"])
-    h_lin = jnp.matmul(h, params["perceptual.linear.weight"].T)
+    w_lin = params["perceptual.linear.weight"]
+    h_lin = jnp.matmul(h.astype(w_lin.dtype), w_lin.T)
     h_swiglu = swiglu(
         h_lin,
         params["perceptual.swiglu.fc_gate.weight"],
