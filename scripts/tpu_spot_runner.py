@@ -42,7 +42,7 @@ DEFAULT_ZONES_BY_ACCEL = {
     "v5litepod-1": ["us-south1-a", "us-east5-a", "europe-west4-b", "us-central1-a"],
 }
 
-DEFAULT_REPO_URL = "https://github.com/AjitKumar-git/cerebro_spheroid_v5.git"
+DEFAULT_REPO_URL = "https://github.com/AjitKumar-git/cerebro_v6.git"
 EXCLUDE_TOP_LEVEL = {".git", "checkpoints", "data", "experiments", "tools", "backups", ".venv", "venv", "logs"}
 EXCLUDE_SUBSTRINGS = (
     "__pycache__",
