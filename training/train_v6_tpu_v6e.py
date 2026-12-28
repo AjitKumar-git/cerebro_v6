@@ -155,6 +155,7 @@ def main() -> None:
     parser.add_argument("--scmer-margin", type=float, default=0.12)
     parser.add_argument("--clip-norm", type=float, default=1.0)
     parser.add_argument("--max-shards", type=int, default=6)
+    parser.add_argument("--min-shards", type=int, default=1, help="Ensure at least this many Engram shards are attached on startup/resume (zero remapping of existing shards)")
     parser.add_argument("--engram-init-rows", type=int, default=65521, help="Initial Growable Engram Shard 0 rows (default: 65521 on TPU to reduce growth events)")
     parser.add_argument("--grow-threshold", type=float, default=0.75)
     parser.add_argument("--xla-cache-dir", type=str, default="./checkpoints/xla_cache", help="Persistent JAX XLA compilation cache dir (zero recompile after restarts)")
@@ -238,6 +239,12 @@ def main() -> None:
                 sid += 1
             start_step = int(resumed.step)
             print(f"[resume] Loaded {args.model_name} at step {start_step:,} (loss={resumed.loss:.4f}, shards={len(specs)})", flush=True)
+
+    while len(specs) < min(args.min_shards, args.max_shards):
+        rk, gk = jax.random.split(rk)
+        params, specs = append_growable_engram_shard(params, specs, gk, gate_init=-4.0)
+        ns = specs[-1]
+        print(f"[engram] Attached Shard {ns.shard_id} (rows={ns.num_rows}, order={ns.ngram_order}, zero remapping)", flush=True)
 
     core_m = sum(int(jnp.prod(jnp.array(v.shape))) for k, v in params.items() if not k.startswith("gengram.")) / 1e6
     print(f"[model] core={core_m:.1f}M | D={cfg.surface_dim} K={cfg.num_shells} swiglu={cfg.shell_swiglu_mult}x C={cfg.loop_budget_choices}", flush=True)
