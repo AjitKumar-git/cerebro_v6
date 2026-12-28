@@ -19,8 +19,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts import compact_hf_datasets
-from scripts import repair_hf_datasets
+from cerebro_core.data_tools import compact_hf_datasets
+from cerebro_core.data_tools import repair_hf_datasets
 
 
 def _ensure_optional_deps_for_import():
