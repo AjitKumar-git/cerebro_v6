@@ -26,12 +26,14 @@ import jax.numpy as jnp
 
 # Independent primes & seeds per growth shard (prevents cross-shard hash collisions)
 GROWABLE_SHARD_PRIMES: Tuple[int, ...] = (
-    16381,      # Shard 0 (starter / dev; override with larger primes for TPU runs)
-    32749,      # Shard 1 (2x growth)
-    65521,      # Shard 2 (4x growth)
-    131071,     # Shard 3 (8x growth)
-    262139,     # Shard 4 (16x growth)
-    524287,     # Shard 5 (32x growth)
+    16381,      # Shard 0 (2-gram starter)
+    32749,      # Shard 1 (4-gram subword)
+    65521,      # Shard 2 (6-gram word)
+    131071,     # Shard 3 (8-gram ~2 BPE tokens)
+    262139,     # Shard 4 (12-gram ~3 BPE tokens)
+    524287,     # Shard 5 (16-gram ~4 BPE tokens)
+    1048573,    # Shard 6 (20-gram ~5 BPE tokens)
+    2097143,    # Shard 7 (24-gram ~6 BPE tokens)
 )
 
 GROWABLE_SHARD_SEEDS: Tuple[int, ...] = (
@@ -41,6 +43,8 @@ GROWABLE_SHARD_SEEDS: Tuple[int, ...] = (
     668265263,
     374761393,
     1597334677,
+    2891336453,
+    40503,
 )
 
 
@@ -53,10 +57,9 @@ class EngramShardSpec:
     ngram_order: int = 2
 
 
-# Progressive n-gram order per growth shard:
-# Shard 0 stores dense byte-bigrams; Shards 1+ unlock 3-gram / 4-gram / 5-gram capacity
-# so utilization does not plateau at the ~19k real-text byte-bigram ceiling.
-GROWABLE_SHARD_ORDERS: Tuple[int, ...] = (2, 3, 4, 4, 5, 5)
+# Progressive byte n-gram order per growth shard (up to 20-gram+ phrase/fact recall):
+# Byte-level 8-24 grams correspond to ~2-6 BPE subword tokens.
+GROWABLE_SHARD_ORDERS: Tuple[int, ...] = (2, 4, 6, 8, 12, 16, 20, 24)
 
 
 def init_growable_engram_shard(
