@@ -21,9 +21,9 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-import autotune
-import cerebro_autotune
-from autotune import (
+import cerebro_core.autotune as autotune
+import cerebro_core.autotune as cerebro_autotune
+from cerebro_core.autotune import (
     AutoTuner,
     TuneObjective,
     HardwareInfo,
@@ -39,7 +39,7 @@ from autotune import (
     HardwareConfigCache,
     BenchmarkRunner,
 )
-from autotune.adapters.generic import GenericStepAdapter
+from cerebro_core.autotune.adapters.generic import GenericStepAdapter
 
 
 class TestAutotuneLibrary(unittest.TestCase):
@@ -379,7 +379,7 @@ class TestAutotuneLibrary(unittest.TestCase):
         import importlib.util
         if importlib.util.find_spec("jax") is None:
             self.skipTest("JAX not installed in this environment")
-        from autotune.adapters.v5 import benchmark_v5_model, _V5_TRAIN_STEP_CACHE
+        from cerebro_core.autotune.adapters.v5 import benchmark_v5_model, _V5_TRAIN_STEP_CACHE
         with patch("src.jax.spheroid_optimizer.build_train_step_spheroid") as mock_build:
             mock_step = MagicMock(side_effect=RuntimeError("RESOURCE_EXHAUSTED: out of memory on TPU"))
             mock_build.return_value = mock_step
@@ -397,7 +397,7 @@ class TestAutotuneLibrary(unittest.TestCase):
 
     def test_multitpu_shell_splitting_resolution_and_memory(self):
         """Verifies shell-based splitting resolution and per-device HBM reduction in multi-TPU setups."""
-        from autotune.memory import resolve_shell_splits, estimate_peak_hbm
+        from cerebro_core.autotune.memory import resolve_shell_splits, estimate_peak_hbm
 
         self.assertEqual(resolve_shell_splits(num_shells=16, num_devices=8, split_by="shells"), 8)
         self.assertEqual(resolve_shell_splits(num_shells=12, num_devices=8, split_by="shells"), 4)
@@ -644,7 +644,7 @@ class TestAutotuneLibrary(unittest.TestCase):
 
     def test_global_batch_size_caps_ladder_and_scopes_cache(self):
         """Verifies effective_batch_size caps per-replica ladder at target // dp_size and scopes cache signatures."""
-        from autotune.engine import build_cache_signature
+        from cerebro_core.autotune.engine import build_cache_signature
 
         sig_base = build_cache_signature("Tesla_T4_12GB", seq_len=2048, max_batch_size=64)
         self.assertIn("_cap64", sig_base)

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import numpy as np
 
-from autotune.fallback import TrainingOOMHandler, is_oom_error
+from cerebro_core.autotune.fallback import TrainingOOMHandler, is_oom_error
 
 
 class TestTrainingOOMFallbackIntegration(unittest.TestCase):

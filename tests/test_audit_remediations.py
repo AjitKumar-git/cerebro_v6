@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from autotune.fallback import (
+from cerebro_core.autotune.fallback import (
     compute_fallback_batch_size,
     adjust_gradient_accumulation,
     MicroBatchSlicer,

@@ -12,13 +12,13 @@ import random
 import tempfile
 import unittest
 
-from autotune.engine import AutoTuner, build_cache_signature
-from autotune.cache import HardwareConfigCache
-from autotune.fallback import MicroBatchSlicer, TrainingOOMHandler
-from autotune.memory import estimate_peak_hbm
-from autotune.scoring import calculate_loss_reduction_velocity, score_benchmark_result
-from autotune.search import generate_vram_maximizing_candidates
-from autotune.tpu_cli import parse_args as parse_tpu_cli_args
+from cerebro_core.autotune.engine import AutoTuner, build_cache_signature
+from cerebro_core.autotune.cache import HardwareConfigCache
+from cerebro_core.autotune.fallback import MicroBatchSlicer, TrainingOOMHandler
+from cerebro_core.autotune.memory import estimate_peak_hbm
+from cerebro_core.autotune.scoring import calculate_loss_reduction_velocity, score_benchmark_result
+from cerebro_core.autotune.search import generate_vram_maximizing_candidates
+from cerebro_core.autotune.tpu_cli import parse_args as parse_tpu_cli_args
 from src.grpo_verifiers import MultiDomainTaskVerifier, _extract_final_math_candidates
 from src.tools.unified_tool_dispatcher import UnifiedToolDispatcher
 
@@ -717,7 +717,7 @@ class TestEndToEndAuditFixes(unittest.TestCase):
     def test_benchmark_config_accepts_split_by_without_name_error(self):
         """benchmark_config must accept and forward split_by instead of raising NameError."""
         import inspect
-        import autotune.auto_tuner as auto_tuner_mod
+        import cerebro_core.autotune.auto_tuner as auto_tuner_mod
 
         sig = inspect.signature(auto_tuner_mod.benchmark_config)
         self.assertIn("split_by", sig.parameters)
@@ -1106,8 +1106,8 @@ class TestEndToEndAuditFixes(unittest.TestCase):
         """Verifies 2x T4 AutoTuner OOM fixes, FP16 Tensor Core dtype resolution,
         sequence-aware candidate ladders, and replicated DP-SPMD ('dp') routing."""
         from unittest.mock import patch
-        import autotune.hardware as hw_mod
-        from autotune.memory import estimate_v5_param_count, resolve_shell_splits
+        import cerebro_core.autotune.hardware as hw_mod
+        from cerebro_core.autotune.memory import estimate_v5_param_count, resolve_shell_splits
         from src.jax.sharding import should_auto_use_replicated_dp
         from src.v6_config import ModelConfigV6, PRESETS_V6
 
@@ -1475,8 +1475,8 @@ class TestEndToEndAuditFixes(unittest.TestCase):
             get_param_partition_tuple,
             should_auto_use_spmd,
         )
-        from autotune.memory import estimate_v5_param_count, estimate_v5_peak_hbm
-        from autotune.engine import extract_model_shape_hash
+        from cerebro_core.autotune.memory import estimate_v5_param_count, estimate_v5_peak_hbm
+        from cerebro_core.autotune.engine import extract_model_shape_hash
 
         def _is_prime(n: int) -> bool:
             if n < 2:
@@ -1922,8 +1922,8 @@ class TestEndToEndAuditFixes(unittest.TestCase):
         5) Local chunked NS-5/spectral clamp + doubled v5_small outer shell block thresholds exist in source.
         """
         import os
-        from autotune.engine import _resolve_engine_split_by
-        from autotune.memory import estimate_v5_param_count, estimate_v5_peak_hbm
+        from cerebro_core.autotune.engine import _resolve_engine_split_by
+        from cerebro_core.autotune.memory import estimate_v5_param_count, estimate_v5_peak_hbm
         from src.jax.sharding import should_auto_use_replicated_dp, should_auto_use_replicated_opt
         from src.v6_config import ModelConfigV6, PRESETS_V6, resolve_engram_layout
 
@@ -2323,7 +2323,7 @@ class TestEndToEndAuditFixes(unittest.TestCase):
         """
         from src.v6_config import ModelConfigV6, PRESETS_V6, resolve_engram_layout
         from src.jax.sharding import estimate_sharded_memory_summary
-        from autotune.memory import estimate_v5_peak_hbm
+        from cerebro_core.autotune.memory import estimate_v5_peak_hbm
 
         cfg_micro_eg = ModelConfigV6(**PRESETS_V6["v6_micro"], use_engram=True, engram_preset="compact")
         lay_c = resolve_engram_layout(cfg_micro_eg)
@@ -3074,7 +3074,7 @@ class TestEndToEndAuditFixes(unittest.TestCase):
         """Verifies drop-in dynamic MoT on micro/small and low-rank factorized dynamic MoT on compact/base/large."""
         import ast
         from src.v6_config import ModelConfigV6, PRESETS_V6, infer_v6_config_from_state_dict
-        from autotune.memory import estimate_v5_param_count
+        from cerebro_core.autotune.memory import estimate_v5_param_count
         from src.jax import sharding as sharding_mod
 
         class _FakeTensor:
@@ -3595,8 +3595,8 @@ class TestEndToEndAuditFixes(unittest.TestCase):
         """Verifies AutoTuner reuses bioflo.in exact-signature remote hits on multi-device/global-batch runs and persists cache in checkpoint_dir."""
         import tempfile
         from unittest.mock import MagicMock, patch
-        from autotune.cache import HardwareConfigCache
-        from autotune.engine import AutoTuner, build_cache_signature
+        from cerebro_core.autotune.cache import HardwareConfigCache
+        from cerebro_core.autotune.engine import AutoTuner, build_cache_signature
 
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         fake_hw = {
@@ -3744,7 +3744,7 @@ class TestEndToEndAuditFixes(unittest.TestCase):
             prev_env = os.environ.get("CEREBRO_AUTOTUNE_CACHE_DIR")
             os.environ["CEREBRO_AUTOTUNE_CACHE_DIR"] = persist_dir
             try:
-                from autotune.cache import _write_cache_entry, load_local_hardware_config
+                from cerebro_core.autotune.cache import _write_cache_entry, load_local_hardware_config
                 persist_file = os.path.join(persist_dir, "hardware_configs.json")
                 _write_cache_entry(persist_file, ["v6_small"], "TEST_PERSIST_SIG_68", {"batch_size": 32, "tok_per_sec": 42000.0})
                 loaded = load_local_hardware_config("v6_small", "TEST_PERSIST_SIG_68")
@@ -4426,7 +4426,7 @@ class TestEndToEndAuditFixes(unittest.TestCase):
         import ast as _ast
         import json as _json
         import pathlib as _pathlib
-        from autotune.fallback import TrainingOOMHandler
+        from cerebro_core.autotune.fallback import TrainingOOMHandler
         from scripts.build_dee_filtered_grpo_dataset import _run_python_sandbox
         from scripts.tpu_spot_runner import EXCLUDE_SUBSTRINGS
 

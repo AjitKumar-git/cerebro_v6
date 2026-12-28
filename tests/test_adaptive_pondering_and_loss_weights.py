@@ -16,7 +16,7 @@ from src.jax.v6_model import (
     deliberate_cycles_jax,
 )
 from src.jax.spheroid_optimizer import build_train_step_spheroid
-from autotune.fallback import MicroBatchSlicer
+from cerebro_core.autotune.fallback import MicroBatchSlicer
 
 
 class TestAdaptivePonderingAndLossWeights(unittest.TestCase):

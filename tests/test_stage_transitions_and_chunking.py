@@ -408,7 +408,7 @@ def test_chunked_mha_exact_parity():
 
 def test_v51_config_defaults_and_jax_autotuner_benchmark():
     """Verifies JAX V5.1 ModelConfigV6 defaults and AutoTuner JAX benchmark."""
-    from autotune.adapters.v5 import benchmark_v5_model
+    from cerebro_core.autotune.adapters.v5 import benchmark_v5_model
     from src.v6_config import ModelConfigV6
 
     cfg = ModelConfigV6(vocab_size=64, num_shells=4, surface_dim=32, radial_dim=16, num_heads=4, max_phase_steps=32)

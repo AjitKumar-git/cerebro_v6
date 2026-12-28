@@ -115,7 +115,7 @@ from src.elastic_window import (
 )
 from src.rectified_streamer import RectifiedContiguousPretrainStreamer
 from src.jax.data_streamer import LinguisticDataStreamer
-from autotune.fallback import is_oom_error, compute_fallback_batch_size
+from cerebro_core.autotune.fallback import is_oom_error, compute_fallback_batch_size
 
 
 def parse_args(args_list: Optional[List[str]] = None):

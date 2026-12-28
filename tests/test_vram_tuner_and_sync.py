@@ -19,7 +19,7 @@ from unittest.mock import MagicMock, patch
 import jax
 import jax.numpy as jnp
 
-from autotune.auto_tuner import (
+from cerebro_core.autotune.auto_tuner import (
     get_hardware_info,
     generate_vram_maximizing_candidates,
     benchmark_config,
@@ -227,8 +227,8 @@ class TestVRAMTunerAndSync(unittest.TestCase):
             _score_benchmark_result(heavy_batch_cfg, "balanced"),
         )
 
-    @patch("autotune.auto_tuner.save_local_hardware_config")
-    @patch("autotune.auto_tuner.benchmark_config")
+    @patch("cerebro_core.autotune.auto_tuner.save_local_hardware_config")
+    @patch("cerebro_core.autotune.auto_tuner.benchmark_config")
     def test_auto_tune_remat_oom_fallback(self, mock_bench, _mock_save):
         """Verifies remat=False passes skip redundant remat=True and OOM stops larger remat=False batches."""
         seen_calls = []
@@ -323,10 +323,10 @@ class TestVRAMTunerAndSync(unittest.TestCase):
                 self.assertEqual(detect_source_environment(), "kaggle")
 
     @patch("src.cloud_sync.fetch_remote_hardware_config", return_value=None)
-    @patch("autotune.auto_tuner.save_local_hardware_config")
-    @patch("autotune.auto_tuner.load_local_hardware_config", return_value=None)
-    @patch("autotune.auto_tuner.benchmark_config")
-    @patch("autotune.auto_tuner.get_hardware_info")
+    @patch("cerebro_core.autotune.auto_tuner.save_local_hardware_config")
+    @patch("cerebro_core.autotune.auto_tuner.load_local_hardware_config", return_value=None)
+    @patch("cerebro_core.autotune.auto_tuner.benchmark_config")
+    @patch("cerebro_core.autotune.auto_tuner.get_hardware_info")
     def test_auto_tune_caps_max_batch_size_and_scopes_cache(
         self,
         mock_hw,

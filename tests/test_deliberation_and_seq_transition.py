@@ -5,7 +5,7 @@ import jax.numpy as jnp
 
 from src.v6_config import PRESETS_V6
 from src.jax.v6_model import ModelConfigV6 as JAXConfigV5, init_params_v6, training_rollout
-from autotune.auto_tuner import get_hardware_info
+from cerebro_core.autotune.auto_tuner import get_hardware_info
 
 
 def test_jax_deliberation_rollout_and_pitfall():

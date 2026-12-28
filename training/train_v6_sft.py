@@ -81,7 +81,7 @@ from src.jax.checkpoint import (
     discover_latest_checkpoint,
     AsyncCheckpointManager,
 )
-from autotune import (
+from cerebro_core.autotune import (
     resolve_jax_compute_dtype,
     run_auto_tuner,
     is_oom_error,
@@ -349,7 +349,7 @@ def main(args=None):
         else:
             remat_choice = (str(args.remat).lower() == "true")
         try:
-            from autotune.adapters.v5 import clear_v5_adapter_cache
+            from cerebro_core.autotune.adapters.v5 import clear_v5_adapter_cache
             clear_v5_adapter_cache()
             jax.clear_caches()
             gc.collect()

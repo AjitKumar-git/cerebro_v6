@@ -6,7 +6,7 @@ Unit Tests for Training OOM Detection & Fallback to Smaller Batch Size.
 import unittest
 import numpy as np
 
-from autotune.fallback import (
+from cerebro_core.autotune.fallback import (
     is_oom_error,
     compute_fallback_batch_size,
     adjust_gradient_accumulation,

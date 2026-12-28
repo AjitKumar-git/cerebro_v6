@@ -185,7 +185,7 @@ from src.jax.oom_recovery import (
     rebuild_spmd_step_pair,
     restore_donated_state_or_assert,
 )
-from autotune import (
+from cerebro_core.autotune import (
     run_auto_tuner,
     resolve_jax_compute_dtype,
     is_oom_error,
@@ -1964,7 +1964,7 @@ def main(args=None):
         else:
             remat_choice = (remat_arg == "true")
         try:
-            from autotune.adapters.v5 import clear_v5_adapter_cache
+            from cerebro_core.autotune.adapters.v5 import clear_v5_adapter_cache
             clear_v5_adapter_cache()
             jax.clear_caches()
             _trim_host_ram()
