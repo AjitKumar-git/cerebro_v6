@@ -223,7 +223,24 @@ def main() -> None:
                 if (k in params and params[k].shape == v.shape) or k.startswith("gengram."):
                     params[k] = jnp.asarray(v)
             if si is not None and di is not None:
-                buffers = (jnp.asarray(si), jnp.asarray(di))
+                si_np = np.asarray(si, dtype=np.int32)
+                di_np = np.asarray(di, dtype=np.int32)
+                if (
+                    si_np.shape == buffers[0].shape
+                    and di_np.shape == buffers[1].shape
+                    and int(si_np.min()) >= 0
+                    and int(si_np.max()) < cfg.num_shells
+                    and int(di_np.min()) >= 0
+                    and int(di_np.max()) < cfg.num_shells
+                ):
+                    buffers = (jnp.asarray(si_np, dtype=jnp.int32), jnp.asarray(di_np, dtype=jnp.int32))
+                else:
+                    print(
+                        f"[resume] WARNING: ignoring corrupted core.src_indices/dst_indices "
+                        f"(src=[{int(si_np.min())}..{int(si_np.max())}], dst=[{int(di_np.min())}..{int(di_np.max())}], "
+                        f"expected 0..{cfg.num_shells - 1}); keeping clean init buffers.",
+                        flush=True,
+                    )
             specs = []
             sid = 0
             while f"gengram.s{sid}.table" in params:
@@ -275,7 +292,11 @@ def main() -> None:
             sl = logits[:, :-1, :].astype(jnp.float32)
             ce = -jnp.mean(jnp.take_along_axis(jax.nn.log_softmax(sl, axis=-1), x[:, 1:, None], axis=-1))
             zl = jnp.mean(jnp.square(jax.scipy.special.logsumexp(sl, axis=-1)))
-            reg = scmer_loss(p["sensory.embedding.weight"], all_idx, pair_i, pair_j, margin=args.scmer_margin)
+            reg = scmer_loss(
+                p["sensory.embedding.weight"], all_idx, pair_i, pair_j, margin=args.scmer_margin, center=False
+            )
+            emb_norms = jnp.linalg.norm(p["sensory.embedding.weight"].astype(jnp.float32), axis=-1)
+            emb_norm_pen = jnp.mean(jnp.square(jnp.maximum(emb_norms - 3.0, 0.0)))
             total = (
                 ce
                 + args.z_loss_weight * zl
@@ -283,6 +304,7 @@ def main() -> None:
                 + 0.01 * aux["energy_loss"]
                 + 0.05 * aux["engram_shell_sparsity_loss"]
                 + args.scmer_lambda * reg
+                + 1e-3 * emb_norm_pen
             )
             return total, (reg, aux["observed_compression_ratio"], aux["engram_last_idx"], aux["engram_shell_gates"])
 
@@ -299,7 +321,11 @@ def main() -> None:
     def _backup(step: int, loss: float, push: bool = False, wait: bool = False) -> None:
         hp = _unreplicate(rep_params)
         hb = _unreplicate(rep_buffers)
-        ft = {**hp, "core.src_indices": hb[0], "core.dst_indices": hb[1]}
+        ft = {
+            **hp,
+            "core.src_indices": np.asarray(hb[0], dtype=np.int32),
+            "core.dst_indices": np.asarray(hb[1], dtype=np.int32),
+        }
         path, th = save_and_push_ckpt(
             ft,
             step=step,
