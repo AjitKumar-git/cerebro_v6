@@ -79,6 +79,45 @@ def compute_outward_pair_probs_jax(
     return pair_probs, src_probs, dst_probs
 
 
+def _apply_precomputed_outward_tracts_jax(
+    params: Dict[str, jnp.ndarray],
+    state: jnp.ndarray,
+    pair_probs: jnp.ndarray,
+    src_probs: jnp.ndarray,
+    dst_probs: jnp.ndarray,
+    hard_endpoints: jnp.ndarray,
+    *,
+    tok_gates: Optional[jnp.ndarray] = None,
+    mix_max: float = 0.20,
+) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray]]:
+    """Apply outward-only axonal tracts using precomputed routing probabilities."""
+    st_dt = state.dtype
+    # 1. Soft read from learned source shells: [B, K, D] x [T, K] -> [B, T, D]
+    src_acts = jnp.einsum("bkd,tk->btd", state, src_probs.astype(st_dt), preferred_element_type=jnp.float32).astype(st_dt)
+    # 2. Per-tract transform (low-rank [D, r]@[r, D] if present, else full-rank [D, D])
+    if "tract.down" in params and "tract.up" in params:
+        mid = jnp.einsum("btd,tdr->btr", src_acts, params["tract.down"].astype(st_dt), preferred_element_type=jnp.float32).astype(st_dt)
+        flux = jnp.einsum("btr,trf->btf", mid, params["tract.up"].astype(st_dt), preferred_element_type=jnp.float32)
+    else:
+        flux = jnp.einsum("btd,tdf->btf", src_acts, params["tract.weight"].astype(st_dt), preferred_element_type=jnp.float32)
+    # 3. Optional dynamic Mixture-of-Tracts gating per token
+    if tok_gates is not None:
+        flux = flux * tok_gates.astype(jnp.float32)[:, :, None]
+    # 4. Soft write to learned destination shells: [B, T, D] x [T, K] -> [B, K, D]
+    delta = jnp.einsum("btd,tk->bkd", flux.astype(st_dt), dst_probs.astype(st_dt), preferred_element_type=jnp.float32)
+
+    s_mix = float(mix_max) * jax.nn.sigmoid(params["tract.mix_scale"].astype(jnp.float32))
+    updated = (state.astype(jnp.float32) + s_mix * delta).astype(st_dt)
+
+    aux = {
+        "pair_probs": pair_probs,
+        "src_probs": src_probs,
+        "dst_probs": dst_probs,
+        "hard_endpoints": hard_endpoints,
+    }
+    return updated, aux
+
+
 def apply_learnable_outward_tracts_jax(
     params: Dict[str, jnp.ndarray],
     state: jnp.ndarray,
@@ -100,42 +139,24 @@ def apply_learnable_outward_tracts_jax(
         updated_state: `[B, K, D]` state with outward-only axonal residuals added.
         aux: Dict containing `pair_probs`, `src_probs`, `dst_probs`, and `hard_endpoints` `[T, 2]`.
     """
-    st_f32 = state.astype(jnp.float32)
     pair_probs, src_probs, dst_probs = compute_outward_pair_probs_jax(
         params["tract.src_logits"],
         params["tract.dst_logits"],
         temperature=temperature,
     )
-
-    # 1. Soft read from learned source shells: [B, K, D] x [T, K] -> [B, T, D]
-    src_acts = jnp.einsum("bkd,tk->btd", st_f32, src_probs)
-    # 2. Per-tract transform (low-rank [D, r]@[r, D] if present, else full-rank [D, D])
-    if "tract.down" in params and "tract.up" in params:
-        mid = jnp.einsum("btd,tdr->btr", src_acts, params["tract.down"].astype(jnp.float32))
-        flux = jnp.einsum("btr,trf->btf", mid, params["tract.up"].astype(jnp.float32))
-    else:
-        flux = jnp.einsum("btd,tdf->btf", src_acts, params["tract.weight"].astype(jnp.float32))
-    # 3. Optional dynamic Mixture-of-Tracts gating per token
-    if tok_gates is not None:
-        flux = flux * tok_gates.astype(jnp.float32)[:, :, None]
-    # 4. Soft write to learned destination shells: [B, T, D] x [T, K] -> [B, K, D]
-    delta = jnp.einsum("btd,tk->bkd", flux, dst_probs)
-
-    s_mix = float(mix_max) * jax.nn.sigmoid(params["tract.mix_scale"].astype(jnp.float32))
-    updated = (st_f32 + s_mix * delta).astype(state.dtype)
-
-    # Argmax learned (src, dst) pair per tract for inspection/logging
     num_shells = state.shape[1]
     flat_idx = jnp.argmax(pair_probs.reshape(pair_probs.shape[0], -1), axis=-1)
-    hard_src = flat_idx // num_shells
-    hard_dst = flat_idx % num_shells
-    aux = {
-        "pair_probs": pair_probs,
-        "src_probs": src_probs,
-        "dst_probs": dst_probs,
-        "hard_endpoints": jnp.stack([hard_src, hard_dst], axis=-1),
-    }
-    return updated, aux
+    hard_endpoints = jnp.stack([flat_idx // num_shells, flat_idx % num_shells], axis=-1)
+    return _apply_precomputed_outward_tracts_jax(
+        params,
+        state,
+        pair_probs,
+        src_probs,
+        dst_probs,
+        hard_endpoints,
+        tok_gates=tok_gates,
+        mix_max=mix_max,
+    )
 
 
 def learnable_tract_loop_step_jax(
@@ -158,12 +179,24 @@ def learnable_tract_loop_step_jax(
     target_rms = jnp.sqrt(
         jnp.mean(jnp.square(state.astype(jnp.float32)), axis=(1, 2), keepdims=True) + 1e-8
     )
+    # Precompute loop-invariant outward routing probabilities ONCE outside lax.scan.
+    pair_probs, src_probs, dst_probs = compute_outward_pair_probs_jax(
+        params["tract.src_logits"],
+        params["tract.dst_logits"],
+        temperature=temperature,
+    )
+    num_shells = state.shape[1]
+    flat_idx = jnp.argmax(pair_probs.reshape(pair_probs.shape[0], -1), axis=-1)
+    hard_endpoints = jnp.stack([flat_idx // num_shells, flat_idx % num_shells], axis=-1)
 
     def _body(curr_state, _idx):
-        next_s, aux = apply_learnable_outward_tracts_jax(
+        next_s, _ = _apply_precomputed_outward_tracts_jax(
             params,
             curr_state,
-            temperature=temperature,
+            pair_probs,
+            src_probs,
+            dst_probs,
+            hard_endpoints,
             tok_gates=tok_gates,
             mix_max=mix_max,
         )
@@ -173,7 +206,7 @@ def learnable_tract_loop_step_jax(
         cur_rms = jnp.sqrt(jnp.mean(jnp.square(ns_f32), axis=(1, 2), keepdims=True) + 1e-8)
         scale = jnp.minimum(1.0, (1.5 * target_rms) / cur_rms)
         next_s = (ns_f32 * scale).astype(st_dtype)
-        return next_s, aux["hard_endpoints"]
+        return next_s, hard_endpoints
 
     final_state, endpoints_hist = jax.lax.scan(_body, state, jnp.arange(c, dtype=jnp.int32))
     return final_state, {"endpoints_per_cycle": endpoints_hist}

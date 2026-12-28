@@ -189,9 +189,9 @@ def open_book_verify_jax(
     q = q_flat.reshape(bsz, q_len, num_heads, head_dim)  # [B, Q, H, D_h]
 
     # Step 1: Compact TOC lookup over ~P pages (head-averaged cosine/dot relevance)
-    toc_k = book["toc_keys"].astype(jnp.float32)  # [B, P, H, D_h]
+    toc_k = book["toc_keys"]  # [B, P, H, D_h]
     scale = 1.0 / math.sqrt(float(head_dim))
-    page_logits = jnp.einsum("bqhd,bphd->bqp", q.astype(jnp.float32), toc_k) * (scale / math.sqrt(float(num_heads)))
+    page_logits = jnp.einsum("bqhd,bphd->bqp", q, toc_k.astype(q.dtype), preferred_element_type=jnp.float32) * (scale / math.sqrt(float(num_heads)))
     # Mild salience prior so empty/filler pages never crowd out salient needle pages
     page_valid = (jnp.sum(book["valid_pages"], axis=-1) > 0.0)  # [B, P]
     page_logits = page_logits + 0.5 * book["page_salience"][:, None, :]
@@ -220,10 +220,10 @@ def open_book_verify_jax(
     )  # [B, Q, m*S, H, D_h]
 
     # Step 3: Exact full cross-attention over unmodified raw (K, V)
-    attn_logits = jnp.einsum("bqhd,bqthd->bqht", q.astype(jnp.float32), sel_k.astype(jnp.float32)) * scale
+    attn_logits = jnp.einsum("bqhd,bqthd->bqht", q, sel_k.astype(q.dtype), preferred_element_type=jnp.float32) * scale
     attn_logits = jnp.where(sel_valid[:, :, None, :] > 0.5, attn_logits, -1e9)
     attn_weights = jax.nn.softmax(attn_logits, axis=-1)  # [B, Q, H, m*S]
-    ctx = jnp.einsum("bqht,bqthd->bqhd", attn_weights, sel_v.astype(jnp.float32))
+    ctx = jnp.einsum("bqht,bqthd->bqhd", attn_weights.astype(sel_v.dtype), sel_v, preferred_element_type=jnp.float32)
     ctx_flat = ctx.reshape(bsz, q_len, dim).astype(query_state.dtype)
 
     out = jnp.einsum("bqd,df->bqf", ctx_flat, params["sba.o_proj.weight"])

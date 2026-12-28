@@ -127,14 +127,14 @@ def gated_input_to_kv_jax(
     v = jnp.einsum("bpd,df->bpf", h, params["kv_bi.v_proj.weight"]).reshape(bsz, p_len, num_heads, head_dim).swapaxes(1, 2)
 
     scale = 1.0 / math.sqrt(float(head_dim))
-    logits = jnp.einsum("bhqd,bhkd->bhqk", q.astype(jnp.float32), k.astype(jnp.float32)) * scale
+    logits = jnp.einsum("bhqd,bhkd->bhqk", q, k, preferred_element_type=jnp.float32) * scale
     logits = logits + build_gated_bi_bias_jax(p_len, p_len, params["kv_bi.gate_logits"], prefix_len=p_len)
     if valid_mask is not None:
         vm = valid_mask.astype(jnp.float32)[:, None, None, :]  # [B, 1, 1, P]
         logits = jnp.where(vm > 0.5, logits, -1e9)
 
     attn = jax.nn.softmax(logits, axis=-1)
-    ctx = jnp.einsum("bhqk,bhkd->bhqd", attn, v.astype(jnp.float32))
+    ctx = jnp.einsum("bhqk,bhkd->bhqd", attn.astype(v.dtype), v, preferred_element_type=jnp.float32)
     ctx_flat = ctx.swapaxes(1, 2).reshape(bsz, p_len, dim).astype(unified_input.dtype)
     kv_hidden = unified_input + jnp.einsum("bpd,df->bpf", ctx_flat, params["kv_bi.o_proj.weight"])
     # Build the reusable KV Bank from the *contextually enriched* kv_hidden
@@ -180,7 +180,7 @@ def kv_to_output_causal_jax(
     v_all = jnp.concatenate([v_bank, v_out], axis=2)
 
     scale = 1.0 / math.sqrt(float(head_dim))
-    logits = jnp.einsum("bhqd,bhkd->bhqk", q.astype(jnp.float32), k_all.astype(jnp.float32)) * scale
+    logits = jnp.einsum("bhqd,bhkd->bhqk", q, k_all, preferred_element_type=jnp.float32) * scale
 
     # Full visibility to KV Bank (0..P-1); STRICT causal mask on output span (P..P+T_out-1)
     qi = jnp.arange(t_out, dtype=jnp.int32)[:, None]
@@ -198,6 +198,6 @@ def kv_to_output_causal_jax(
         logits = jnp.where(all_valid[:, None, None, :] > 0.5, logits, -1e9)
 
     attn = jax.nn.softmax(logits, axis=-1)
-    ctx = jnp.einsum("bhqk,bhkd->bhqd", attn, v_all.astype(jnp.float32))
+    ctx = jnp.einsum("bhqk,bhkd->bhqd", attn.astype(v_all.dtype), v_all, preferred_element_type=jnp.float32)
     ctx_flat = ctx.swapaxes(1, 2).reshape(bsz, t_out, dim).astype(output_tokens_emb.dtype)
     return output_tokens_emb + jnp.einsum("btd,df->btf", ctx_flat, params["kv_bi.o_proj.weight"])

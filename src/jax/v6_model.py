@@ -671,6 +671,7 @@ def v6_full_forward_jax(
     use_remat: Optional[bool] = None,
     engram_specs: Optional[Any] = None,
     engram_shell_target_frac: float = 0.10,
+    engram_fast_dc_hash: bool = False,
 ) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray]]:
     """Native end-to-end CerebroSpheroid V6 forward pass uniting all pillars:
 
@@ -775,6 +776,7 @@ def v6_full_forward_jax(
             token_ids,
             _eg_specs_list,
             chunk_boundaries=(_b_ste if use_dc else None),
+            fast_dc_hash=engram_fast_dc_hash,
         )  # [B, L, D]
         _eg_last_idx = _eg_aux[f"s{_eg_specs_list[-1].shard_id}_idx"]
         if _eg_raw.shape[1] == _c_len:
@@ -816,7 +818,12 @@ def v6_full_forward_jax(
     core_state = core_state.reshape(bsz, _c_len, config.num_shells, config.surface_dim)
     # Multi-shell readout summary fused per-position (all K shells contribute, zero future leak)
     shell_weights = jax.nn.softmax(params["motor.shell_score"].astype(jnp.float32))  # [K]
-    shell_summary = jnp.einsum("k,btkd->btd", shell_weights, core_state.astype(jnp.float32)).astype(chunk_flux.dtype)
+    shell_summary = jnp.einsum(
+        "k,btkd->btd",
+        shell_weights.astype(core_state.dtype),
+        core_state,
+        preferred_element_type=jnp.float32,
+    ).astype(chunk_flux.dtype)
     chunk_out = chunk_flux + 0.1 * shell_summary
 
     # Optional Gated Bidirectional Input -> KV -> Output builder on prefix_len
@@ -839,17 +846,17 @@ def v6_full_forward_jax(
         _s_len = _s_k.shape[2]
         _num_h = _s_k.shape[1]
         _h_dim = _s_k.shape[3]
-        _q_sba = jnp.einsum("btd,df->btf", chunk_out, params["sba.q_proj.weight"])
+        _q_sba = jnp.einsum("btd,df->btf", chunk_out, params["sba.q_proj.weight"].astype(chunk_out.dtype))
         _q_sba = _q_sba.reshape(bsz, _c_len, _num_h, _h_dim).swapaxes(1, 2)  # [B, H, C, Dh]
-        _s_logits = jnp.einsum("bhqd,bhkd->bhqk", _q_sba.astype(jnp.float32), _s_k.astype(jnp.float32)) / math.sqrt(float(_h_dim))
+        _s_logits = jnp.einsum("bhqd,bhkd->bhqk", _q_sba, _s_k.astype(_q_sba.dtype), preferred_element_type=jnp.float32) / math.sqrt(float(_h_dim))
         # Causal mask: chunk query i sees multimodal prefix (0..mm_len-1) + past/current chunks (<= mm_len + i)
         _qi = jnp.arange(_c_len, dtype=jnp.int32)[:, None] + mm_len
         _kj = jnp.arange(_s_len, dtype=jnp.int32)[None, :]
         _s_logits = jnp.where((_kj <= _qi)[None, None, :, :], _s_logits, -1e9)
         _s_attn = jax.nn.softmax(_s_logits, axis=-1)
-        _s_ctx = jnp.einsum("bhqk,bhkd->bhqd", _s_attn, _s_v.astype(jnp.float32))
+        _s_ctx = jnp.einsum("bhqk,bhkd->bhqd", _s_attn.astype(_s_v.dtype), _s_v, preferred_element_type=jnp.float32)
         _s_ctx = _s_ctx.swapaxes(1, 2).reshape(bsz, _c_len, config.surface_dim).astype(chunk_out.dtype)
-        _s_out = jnp.einsum("btd,df->btf", _s_ctx, params["sba.o_proj.weight"])
+        _s_out = jnp.einsum("btd,df->btf", _s_ctx, params["sba.o_proj.weight"].astype(chunk_out.dtype))
         _s_gate = jax.nn.sigmoid(params["sba.verify_gate"]).astype(chunk_out.dtype)
         chunk_out = chunk_out + _s_gate * _s_out
 

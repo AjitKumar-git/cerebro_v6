@@ -157,8 +157,12 @@ def main() -> None:
     parser.add_argument("--max-shards", type=int, default=6)
     parser.add_argument("--min-shards", type=int, default=1, help="Ensure at least this many Engram shards are attached on startup/resume (zero remapping of existing shards)")
     parser.add_argument("--engram-init-rows", type=int, default=65521, help="Initial Growable Engram Shard 0 rows (default: 65521 on TPU to reduce growth events)")
+    parser.add_argument("--engram-hash-mode", type=str, default="auto", choices=["auto", "dc_poly", "dc_fnv"], help="DC chunk hash mode: dc_poly (parallel O(log L) associative_scan), dc_fnv (legacy serial scan), or auto")
     parser.add_argument("--grow-threshold", type=float, default=0.75)
     parser.add_argument("--xla-cache-dir", type=str, default="./checkpoints/xla_cache", help="Persistent JAX XLA compilation cache dir (zero recompile after restarts)")
+    parser.add_argument("--matmul-precision", type=str, default="bfloat16", choices=["default", "bfloat16", "high", "highest"], help="XLA matmul precision (bfloat16 uses TPU MXU / Tensor Cores with FP32 accum)")
+    parser.add_argument("--compute-dtype", type=str, default="bfloat16", choices=["bfloat16", "float32"], help="Forward/backward activation & 2D+ weight dtype (FP32 master weights & AdamW kept)")
+    parser.add_argument("--util-every", type=int, default=0, help="Host-sync interval for Engram utilization tracking (0 = match log-every, eliminates per-step stalls)")
     parser.add_argument("--prefix-choices", type=str, default="0,16,64")
     parser.add_argument("--engram-target-frac", type=float, default=0.10)
     parser.add_argument("--log-every", type=int, default=50)
@@ -180,6 +184,8 @@ def main() -> None:
     prefix_choices = tuple(int(x.strip()) for x in args.prefix_choices.split(",") if x.strip())
 
     os.makedirs(args.ckpt_dir, exist_ok=True)
+    if args.matmul_precision and args.matmul_precision != "default":
+        jax.config.update("jax_default_matmul_precision", args.matmul_precision)
     if args.xla_cache_dir:
         os.makedirs(args.xla_cache_dir, exist_ok=True)
         jax.config.update("jax_compilation_cache_dir", args.xla_cache_dir)
@@ -188,7 +194,7 @@ def main() -> None:
     print("=" * 80, flush=True)
     print(f"CerebroSpheroid V6 TPU Trainer | preset={args.preset} model={args.model_name}", flush=True)
     print(f"Devices: {n_dev}x {devices[0].device_kind} | batch={args.batch_per_chip}/chip x {n_dev} chips x {args.grad_accum} accum = {eff_batch}", flush=True)
-    print(f"Seq={args.seq_len} | Target={args.target_tokens/1e9:.2f}B tok | TotalSteps={total_steps:,} | from_scratch={args.from_scratch}", flush=True)
+    print(f"Seq={args.seq_len} | Target={args.target_tokens/1e9:.2f}B tok | TotalSteps={total_steps:,} | from_scratch={args.from_scratch} | compute={args.compute_dtype} matmul={args.matmul_precision}", flush=True)
     print(f"SCMER: lambda={args.scmer_lambda} margin={args.scmer_margin} | PREFIX_CHOICES={prefix_choices} | Engram target={args.engram_target_frac}", flush=True)
     print("=" * 80, flush=True)
 
@@ -211,12 +217,15 @@ def main() -> None:
     params.update(ep)
     specs: List[EngramShardSpec] = [s0]
     start_step = 0
+    resumed_hash_mode: str | None = None
 
     if not args.from_scratch:
         resumed = pull_and_load_ckpt(
             model_name=args.model_name, local_dir=args.ckpt_dir, try_remote=args.push_to_website
         )
         if resumed is not None:
+            rmeta = getattr(resumed, "metadata", None) or {}
+            resumed_hash_mode = rmeta.get("engram_hash_mode")
             rt = dict(resumed.tensors)
             si, di = rt.pop("core.src_indices", None), rt.pop("core.dst_indices", None)
             for k, v in rt.items():
@@ -263,8 +272,14 @@ def main() -> None:
         ns = specs[-1]
         print(f"[engram] Attached Shard {ns.shard_id} (rows={ns.num_rows}, order={ns.ngram_order}, zero remapping)", flush=True)
 
+    if args.engram_hash_mode == "auto":
+        engram_hash_mode = resumed_hash_mode if resumed_hash_mode in ("dc_poly", "dc_fnv") else ("dc_poly" if start_step == 0 else "dc_fnv")
+    else:
+        engram_hash_mode = args.engram_hash_mode
+    use_fast_dc_hash = (engram_hash_mode == "dc_poly")
+
     core_m = sum(int(jnp.prod(jnp.array(v.shape))) for k, v in params.items() if not k.startswith("gengram.")) / 1e6
-    print(f"[model] core={core_m:.1f}M | D={cfg.surface_dim} K={cfg.num_shells} swiglu={cfg.shell_swiglu_mult}x C={cfg.loop_budget_choices}", flush=True)
+    print(f"[model] core={core_m:.1f}M | D={cfg.surface_dim} K={cfg.num_shells} swiglu={cfg.shell_swiglu_mult}x C={cfg.loop_budget_choices} | engram_hash={engram_hash_mode}", flush=True)
 
     m = jax.tree_util.tree_map(jnp.zeros_like, params)
     v = jax.tree_util.tree_map(jnp.zeros_like, params)
@@ -276,10 +291,21 @@ def main() -> None:
     all_idx = jnp.arange(cfg.vocab_size, dtype=jnp.int32)
     pair_i, pair_j = jnp.triu_indices(cfg.vocab_size, k=1)
 
+    use_bf16_compute = args.compute_dtype == "bfloat16"
+
+    def _cast_for_compute(tree: Any) -> Any:
+        if not use_bf16_compute:
+            return tree
+        return jax.tree_util.tree_map(
+            lambda w: w.astype(jnp.bfloat16) if (w.dtype == jnp.float32 and w.ndim >= 2) else w,
+            tree,
+        )
+
     def _compile_step(active_specs: Tuple[EngramShardSpec, ...], c: int, p_len: int):
         def _loss_fn(p, bufs, x):
+            p_fwd = _cast_for_compute(p)
             logits, aux = v6_full_forward_jax(
-                p,
+                p_fwd,
                 bufs,
                 x,
                 cfg,
@@ -287,6 +313,7 @@ def main() -> None:
                 prefix_len=(p_len if p_len > 0 else None),
                 engram_specs=active_specs,
                 engram_shell_target_frac=args.engram_target_frac,
+                engram_fast_dc_hash=use_fast_dc_hash,
                 is_training=True,
             )
             sl = logits[:, :-1, :].astype(jnp.float32)
@@ -310,7 +337,26 @@ def main() -> None:
 
         @functools.partial(jax.pmap, axis_name="dp", donate_argnums=(0, 2, 3))
         def _step_fn(p, bufs, ms, vs, x_batch, step_arr, lr_arr):
-            (loss_v, (reg_v, dc_v, last_idx, sgates)), grads = jax.value_and_grad(_loss_fn, has_aux=True)(p, bufs, x_batch)
+            if args.grad_accum <= 1:
+                (loss_v, (reg_v, dc_v, last_idx, sgates)), grads = jax.value_and_grad(_loss_fn, has_aux=True)(p, bufs, x_batch)
+            else:
+                def _accum_body(carry, xb):
+                    g_acc, l_acc, r_acc, d_acc, _ = carry
+                    (lv, (rv, dv, lidx, sg)), g = jax.value_and_grad(_loss_fn, has_aux=True)(p, bufs, xb)
+                    g_acc = jax.tree_util.tree_map(lambda a, b: a + b, g_acc, g)
+                    return (g_acc, l_acc + lv, r_acc + rv, d_acc + dv, lidx), sg
+
+                init_g = jax.tree_util.tree_map(jnp.zeros_like, p)
+                init_lidx = jnp.zeros((x_batch.shape[1], x_batch.shape[2]), dtype=jnp.int32)
+                (g_sum, l_sum, r_sum, d_sum, last_idx), sg_hist = jax.lax.scan(
+                    _accum_body,
+                    (init_g, jnp.float32(0.0), jnp.float32(0.0), jnp.float32(0.0), init_lidx),
+                    x_batch,
+                )
+                inv = jnp.float32(1.0 / args.grad_accum)
+                grads = jax.tree_util.tree_map(lambda g: g * inv, g_sum)
+                loss_v, reg_v, dc_v = l_sum * inv, r_sum * inv, d_sum * inv
+                sgates = sg_hist[-1]
             p_n, m_n, v_n, gn, clipped = _pmap_adamw_update(
                 p, ms, vs, grads, step_arr, lr_arr, args.weight_decay, args.clip_norm
             )
@@ -337,6 +383,7 @@ def main() -> None:
                 "thinking_cycles": cfg.thinking_cycles,
                 "tokens_seen": step * tok_per_step,
                 "engram_shards": len(specs),
+                "engram_hash_mode": engram_hash_mode,
                 "from_scratch": args.from_scratch,
             },
             push_remote=(args.push_to_website and push),
@@ -348,7 +395,7 @@ def main() -> None:
 
     cur_step = start_step
     batch_iter = _make_batch_iterator(
-        blend, tok, hf_token, global_batch, args.seq_len, lambda: min(1.0, cur_step / max(1, total_steps))
+        blend, tok, hf_token, eff_batch, args.seq_len, lambda: min(1.0, cur_step / max(1, total_steps))
     )
     visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_)
     logger = V5LogTracker(
@@ -357,6 +404,9 @@ def main() -> None:
     rng = random.Random(42)
     cache: Dict[Tuple[int, int, int], Any] = {}
     last_loss = 0.0
+    util_every = args.util_every if args.util_every > 0 else max(1, args.log_every)
+    util = 0.0
+    grow = False
 
     for step_i in range(start_step + 1, total_steps + 1):
         cur_step = step_i
@@ -366,7 +416,11 @@ def main() -> None:
         if ck not in cache:
             cache[ck] = _compile_step(tuple(specs), c, p_len)
 
-        batch = next(batch_iter).reshape(n_dev, args.batch_per_chip, args.seq_len)
+        raw_batch = next(batch_iter)
+        if args.grad_accum > 1:
+            batch = raw_batch.reshape(n_dev, args.grad_accum, args.batch_per_chip, args.seq_len)
+        else:
+            batch = raw_batch.reshape(n_dev, args.batch_per_chip, args.seq_len)
         lr_now = cosine_lr(step_i, total_steps, args.warmup_steps, args.peak_lr, args.min_lr)
         step_rep = jnp.full((n_dev,), step_i, dtype=jnp.int32)
         lr_rep = jnp.full((n_dev,), lr_now, dtype=jnp.float32)
@@ -374,16 +428,24 @@ def main() -> None:
         rep_params, rep_m, rep_v, lv, reg_v, dc_v, last_idx, sgates, gn, clipped = cache[ck](
             rep_params, rep_buffers, rep_m, rep_v, jnp.asarray(batch), step_rep, lr_rep
         )
-        visited[np.asarray(last_idx).reshape(-1)] = True
-        last_loss = float(lv[0])
-        last_reg = float(reg_v[0])
-        gn_f = float(gn[0])
-        was_clipped = bool(clipped[0])
-        logger.record_step(clipped=was_clipped)
-        util = float(visited.mean())
-        grow = util >= args.grow_threshold
+        need_log = (step_i == start_step + 1 or step_i % args.log_every == 0 or step_i == total_steps)
+        need_save = (args.save_every > 0 and step_i % args.save_every == 0)
+        need_util = (step_i % util_every == 0 or need_log)
 
-        if step_i == start_step + 1 or step_i % args.log_every == 0 or step_i == total_steps:
+        # Defer host-device sync to log/util/save boundaries so XLA pipelines asynchronously.
+        if need_util:
+            visited[np.asarray(last_idx).reshape(-1)] = True
+            util = float(visited.mean())
+            grow = util >= args.grow_threshold
+
+        if need_log or need_save:
+            last_loss = float(lv[0])
+
+        if need_log:
+            last_reg = float(reg_v[0])
+            gn_f = float(gn[0])
+            was_clipped = bool(clipped[0])
+            logger.record_step(clipped=was_clipped)
             sg_vals = np.round(np.asarray(sgates[0]), 2).tolist()
             print(
                 logger.format_step(
@@ -401,7 +463,7 @@ def main() -> None:
                 flush=True,
             )
 
-        if args.save_every > 0 and step_i % args.save_every == 0:
+        if need_save:
             _backup(
                 step_i,
                 last_loss,
@@ -422,6 +484,8 @@ def main() -> None:
             rep_m = _replicate(hm, n_dev)
             rep_v = _replicate(hv, n_dev)
             visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_)
+            util = 0.0
+            grow = False
             cache.clear()
             print(f"  + Grew Engram -> Shard {len(specs)-1} ({specs[-1].num_rows} rows) | zero remapping", flush=True)
 

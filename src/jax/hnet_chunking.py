@@ -65,24 +65,27 @@ def _enforce_max_patch_len(
 ) -> jnp.ndarray:
     """Force a chunk boundary whenever run length reaches `max_patch_len`.
 
-    Uses a purely functional `lax.scan` over sequence length so XLA compiles
-    a single static graph on TPU/GPU with zero dynamic indexing.
+    Uses a parallel O(log L) `lax.associative_scan` segmented counter so XLA
+    avoids launching a serial O(L) dependent loop on TPU/GPU.
     """
     if max_patch_len <= 1:
         return jnp.ones_like(b_hard)
 
-    # b_hard: [B, L] in {0, 1}, with b_hard[:, 0] == 1
-    b_t = jnp.transpose(b_hard, (1, 0))  # [L, B]
-    init_run = jnp.zeros((b_hard.shape[0],), dtype=jnp.int32)
+    # b_hard: [B, L] in {0, 1}
+    is_bnd = b_hard > 0.5
+    # Inclusive segmented run count since the most recent boundary (1 at each boundary).
+    ones = jnp.ones(b_hard.shape, dtype=jnp.int32)
 
-    def _step(run_len: jnp.ndarray, is_bnd: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray]:
-        forced = (run_len >= max_patch_len).astype(is_bnd.dtype)
-        eff_bnd = jnp.maximum(is_bnd, forced)
-        next_run = jnp.where(eff_bnd > 0.5, 1, run_len + 1)
-        return next_run, eff_bnd
+    def _combine(left: Tuple[jnp.ndarray, jnp.ndarray], right: Tuple[jnp.ndarray, jnp.ndarray]):
+        r_l, c_l = left
+        r_r, c_r = right
+        return r_l | r_r, jnp.where(r_r, c_r, c_l + c_r)
 
-    _, eff_t = lax.scan(_step, init_run, b_t)
-    return jnp.transpose(eff_t, (1, 0))
+    _, run_len = lax.associative_scan(_combine, (is_bnd, ones), axis=1)
+    # Force a new boundary right after run_len hits a positive multiple of max_patch_len.
+    prev_run = jnp.concatenate([jnp.zeros((b_hard.shape[0], 1), dtype=jnp.int32), run_len[:, :-1]], axis=1)
+    forced = (prev_run > 0) & ((prev_run % int(max_patch_len)) == 0)
+    return (is_bnd | forced).astype(b_hard.dtype)
 
 
 def compute_boundary_probs_jax(
@@ -220,15 +223,16 @@ def encode_bytes_to_chunks_jax(
     else:
         vm = jnp.ones((bsz, seq_len), dtype=jnp.float32)
 
-    # Differentiable mean pooling into static [B, C_max, D] using one-hot scatter
-    # Weight by boundary confidence slightly on chunk start for gradient coupling
+    # Differentiable mean pooling into static [B, C_max, D] using one-hot contraction.
+    # Run the contraction on the native dtype with FP32 accumulation so TPU MXU / Tensor Cores
+    # stay saturated instead of forcing full FP32 matrix multiplications.
     weights = vm * (0.5 + 0.5 * b_ste)  # [B, L]
-    one_hot = jax.nn.one_hot(chunk_ids, num_classes=c_max, dtype=jnp.float32)  # [B, L, C]
-    w_one_hot = one_hot * weights[:, :, None]  # [B, L, C]
+    one_hot = jax.nn.one_hot(chunk_ids, num_classes=c_max, dtype=byte_emb.dtype)  # [B, L, C]
+    w_one_hot = one_hot * weights.astype(byte_emb.dtype)[:, :, None]  # [B, L, C]
 
-    proj_in = jnp.einsum("bld,df->blf", byte_emb, params["dc.down_proj.weight"]).astype(jnp.float32)
-    numer = jnp.einsum("blc,bld->bcd", w_one_hot, proj_in)
-    denom = jnp.sum(w_one_hot, axis=1, keepdims=False)[:, :, None]  # [B, C, 1]
+    proj_in = jnp.einsum("bld,df->blf", byte_emb, params["dc.down_proj.weight"].astype(byte_emb.dtype))
+    numer = jnp.einsum("blc,bld->bcd", w_one_hot, proj_in, preferred_element_type=jnp.float32)
+    denom = jnp.sum(w_one_hot.astype(jnp.float32), axis=1, keepdims=False)[:, :, None]  # [B, C, 1]
     chunk_emb = (numer / jnp.maximum(denom, 1e-6)).astype(byte_emb.dtype)
 
     chunk_mask = (jnp.sum(one_hot * vm[:, :, None], axis=1) > 0.0).astype(jnp.float32)

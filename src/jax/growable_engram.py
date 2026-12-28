@@ -151,17 +151,74 @@ def hash_bigrams_for_shard(token_ids: jnp.ndarray, spec: EngramShardSpec) -> jnp
     return hash_ngrams_for_shard(token_ids, spec)
 
 
-def hash_dc_chunk_ngrams_jax(
+def hash_dc_chunk_ngrams_fast_jax(
     token_ids: jnp.ndarray,
     chunk_boundaries: jnp.ndarray,
     spec: EngramShardSpec,
 ) -> jnp.ndarray:
+    """Parallel O(log L) strictly causal discrete hash over H-Net DC chunks.
+
+    Replaces the serial O(L) FNV-1a `lax.scan` with two associative prefix scans:
+      1. Segmented affine rolling hash `h_t = a_t * h_{t-1} + b_t (mod 2^32)`
+         that resets cleanly at every H-Net DC boundary (`b_t > 0.5`).
+      2. Segmented carry-forward of the previous completed chunk hash.
+    """
+    tok_u = token_ids.astype(jnp.uint32)  # [B, L]
+    bnd = chunk_boundaries > 0.5  # [B, L]
+    bsz, seq_len = tok_u.shape
+    seed = jnp.uint32(spec.hash_seed & 0xFFFFFFFF)
+    mult = jnp.uint32(16777619)
+    p1 = jnp.uint32(2654435761)
+    p2 = jnp.uint32(1315423911)
+
+    x_u = tok_u * p1
+    # Affine transform (a, b): f(h) = a * h + b (mod 2^32)
+    # At a boundary, a=0 resets the carry to seed * mult + x_u.
+    a = jnp.where(bnd, jnp.uint32(0), mult)
+    b = jnp.where(bnd, seed * mult + x_u, x_u)
+
+    def _affine_combine(left, right):
+        a1, b1 = left
+        a2, b2 = right
+        return a2 * a1, a2 * b1 + b2
+
+    _, cur_h = jax.lax.associative_scan(_affine_combine, (a, b), axis=1)
+
+    # Completed previous chunk hash snapped at each boundary position t.
+    init_prev = jnp.full((bsz, 1), seed ^ p2, dtype=jnp.uint32)
+    prev_candidate = jnp.concatenate([init_prev, cur_h[:, :-1]], axis=1)
+
+    def _last_combine(left, right):
+        f1, v1 = left
+        f2, v2 = right
+        return f1 | f2, jnp.where(f2, v2, v1)
+
+    _, prev_h = jax.lax.associative_scan(_last_combine, (bnd, prev_candidate), axis=1)
+    # If a sequence starts with bnd[:, 0] == False, fall back to init_prev before first boundary.
+    seen_bnd = jax.lax.associative_scan(jnp.logical_or, bnd, axis=1)
+    prev_h = jnp.where(seen_bnd, prev_h, seed ^ p2)
+
+    combined = (prev_h * p2) ^ cur_h
+    combined = combined ^ (combined >> jnp.uint32(16))
+    return (combined % jnp.uint32(spec.num_rows)).astype(jnp.int32)
+
+
+def hash_dc_chunk_ngrams_jax(
+    token_ids: jnp.ndarray,
+    chunk_boundaries: jnp.ndarray,
+    spec: EngramShardSpec,
+    *,
+    fast_poly: bool = False,
+) -> jnp.ndarray:
     """Strictly causal discrete hash over H-Net DC chunks (resetting at each `b_t > 0.5`).
 
-    Hashes every byte span inside the current H-Net DC chunk into a rolling chunk
-    signature, and combines it with `spec.hash_seed` so lookup rows align with
-    learned semantic chunks (~3-4x denser than raw byte bigrams) with zero future leak.
+    When `fast_poly=True`, uses the parallel O(log L) associative affine hash
+    (`hash_dc_chunk_ngrams_fast_jax`). Default `False` preserves exact FNV-1a
+    row-mapping compatibility for legacy resumed Engram shards.
     """
+    if fast_poly:
+        return hash_dc_chunk_ngrams_fast_jax(token_ids, chunk_boundaries, spec)
+
     tok_u = token_ids.astype(jnp.uint32)  # [B, L]
     bnd = (chunk_boundaries > 0.5)  # [B, L]
     seed = jnp.uint32(spec.hash_seed & 0xFFFFFFFF)
@@ -197,6 +254,7 @@ def lookup_growable_engram_jax(
     specs: List[EngramShardSpec],
     *,
     chunk_boundaries: Optional[jnp.ndarray] = None,
+    fast_dc_hash: bool = False,
 ) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray]]:
     """Gated O(1) lookup across all currently attached Engram growth shards.
 
@@ -215,12 +273,14 @@ def lookup_growable_engram_jax(
     for spec in specs:
         pfx = f"gengram.s{spec.shard_id}."
         if chunk_boundaries is not None:
-            idx = hash_dc_chunk_ngrams_jax(token_ids, chunk_boundaries, spec)  # [B, L]
+            idx = hash_dc_chunk_ngrams_jax(token_ids, chunk_boundaries, spec, fast_poly=fast_dc_hash)  # [B, L]
         else:
             idx = hash_ngrams_for_shard(token_ids, spec)  # [B, L]
-        table = params[f"{pfx}table"].astype(jnp.float32)
+        # Gather in native storage dtype BEFORE casting to FP32 so XLA avoids
+        # materializing a full FP32 copy of the entire Engram table on every step.
+        table = params[f"{pfx}table"]
         gate = jax.nn.sigmoid(params[f"{pfx}gate"].astype(jnp.float32))
-        total = total + gate * table[idx]
+        total = total + gate * table[idx].astype(jnp.float32)
         idx_map[f"s{spec.shard_id}_idx"] = idx
 
     return total, {"num_shards": jnp.array(len(specs), dtype=jnp.int32), **idx_map}
