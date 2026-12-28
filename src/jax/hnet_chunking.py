@@ -42,20 +42,22 @@ def init_hnet_dc_params(
     key: jax.Array,
     dim: int,
     dtype: jnp.dtype = jnp.float32,
+    prefix: str = "dc",
 ) -> Dict[str, jnp.ndarray]:
-    """Initialize H-Net Dynamic Chunking parameters."""
+    """Initialize H-Net Dynamic Chunking parameters under `<prefix>.*`."""
     k1, k2, k3, k4, k5 = jax.random.split(key, 5)
     std = 1.0 / math.sqrt(float(dim))
+    p = str(prefix)
     return {
-        "dc.norm.weight": jnp.ones((dim,), dtype=dtype),
-        "dc.q_proj.weight": jax.random.normal(k1, (dim, dim), dtype=dtype) * std,
-        "dc.k_proj.weight": jax.random.normal(k2, (dim, dim), dtype=dtype) * std,
-        "dc.boundary_proj.weight": jax.random.normal(k3, (dim,), dtype=dtype) * (0.1 * std),
-        "dc.boundary_bias": jnp.array(0.0, dtype=jnp.float32),
-        "dc.cos_scale": jnp.array(2.0, dtype=jnp.float32),
-        "dc.down_proj.weight": jax.random.normal(k4, (dim, dim), dtype=dtype) * std,
-        "dc.up_proj.weight": jax.random.normal(k5, (dim, dim), dtype=dtype) * std,
-        "dc.skip_gate": jnp.array(0.5, dtype=jnp.float32),
+        f"{p}.norm.weight": jnp.ones((dim,), dtype=dtype),
+        f"{p}.q_proj.weight": jax.random.normal(k1, (dim, dim), dtype=dtype) * std,
+        f"{p}.k_proj.weight": jax.random.normal(k2, (dim, dim), dtype=dtype) * std,
+        f"{p}.boundary_proj.weight": jax.random.normal(k3, (dim,), dtype=dtype) * (0.1 * std),
+        f"{p}.boundary_bias": jnp.array(0.0, dtype=jnp.float32),
+        f"{p}.cos_scale": jnp.array(2.0, dtype=jnp.float32),
+        f"{p}.down_proj.weight": jax.random.normal(k4, (dim, dim), dtype=dtype) * std,
+        f"{p}.up_proj.weight": jax.random.normal(k5, (dim, dim), dtype=dtype) * std,
+        f"{p}.skip_gate": jnp.array(0.5, dtype=jnp.float32),
     }
 
 
@@ -94,25 +96,28 @@ def compute_boundary_probs_jax(
     valid_mask: Optional[jnp.ndarray] = None,
     max_patch_len: int = 16,
     threshold: float = 0.5,
+    prefix: str = "dc",
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """Compute strictly causal chunk boundary probabilities and STE hard indicators.
 
     Args:
-        params: Parameter dict containing `dc.*` weights.
-        x: Byte-level hidden representations `[B, L, D]`.
-        valid_mask: Optional mask `[B, L]` (1=valid byte, 0=pad).
-        max_patch_len: Maximum bytes permitted inside a single dynamic patch.
+        params: Parameter dict containing `<prefix>.*` weights.
+        x: Token/patch/frame representations `[B, L, D]`.
+        valid_mask: Optional mask `[B, L]` (1=valid token, 0=pad).
+        max_patch_len: Maximum tokens permitted inside a single dynamic chunk.
         threshold: Hard boundary probability threshold.
+        prefix: Parameter namespace (`"dc"` text, `"vis_dc"` vision, `"aud_dc"` audio).
 
     Returns:
         boundary_probs: Continuous causal boundary probabilities `[B, L]` in `[0, 1]`.
         boundary_hard_ste: Hard `{0, 1}` boundaries with straight-through gradients `[B, L]`.
     """
     bsz, seq_len, _ = x.shape
-    h = _rms_norm(x, params["dc.norm.weight"])
+    p = str(prefix)
+    h = _rms_norm(x, params[f"{p}.norm.weight"])
 
-    q = jnp.einsum("bld,df->blf", h, params["dc.q_proj.weight"]).astype(jnp.float32)
-    k = jnp.einsum("bld,df->blf", h, params["dc.k_proj.weight"]).astype(jnp.float32)
+    q = jnp.einsum("bld,df->blf", h, params[f"{p}.q_proj.weight"]).astype(jnp.float32)
+    k = jnp.einsum("bld,df->blf", h, params[f"{p}.k_proj.weight"]).astype(jnp.float32)
 
     # Strictly causal shift: compare q_t with k_{t-1}
     k_prev = jnp.concatenate([k[:, :1, :], k[:, :-1, :]], axis=1)
@@ -123,10 +128,10 @@ def compute_boundary_probs_jax(
 
     # Learned delta cue strictly causal: h_t - h_{t-1}
     h_prev = jnp.concatenate([h[:, :1, :], h[:, :-1, :]], axis=1)
-    delta_cue = jnp.einsum("bld,d->bl", (h - h_prev).astype(jnp.float32), params["dc.boundary_proj.weight"].astype(jnp.float32))
+    delta_cue = jnp.einsum("bld,d->bl", (h - h_prev).astype(jnp.float32), params[f"{p}.boundary_proj.weight"].astype(jnp.float32))
 
-    cos_scale = jnp.abs(params["dc.cos_scale"].astype(jnp.float32))
-    bias = params["dc.boundary_bias"].astype(jnp.float32)
+    cos_scale = jnp.abs(params[f"{p}.cos_scale"].astype(jnp.float32))
+    bias = params[f"{p}.boundary_bias"].astype(jnp.float32)
     logits = cos_scale * (cos_dissim - 0.5) + delta_cue + bias
     probs = jax.nn.sigmoid(logits)
 
@@ -190,13 +195,14 @@ def encode_bytes_to_chunks_jax(
     max_patch_len: int = 16,
     target_ratio: float = 4.0,
     threshold: float = 0.5,
+    prefix: str = "dc",
 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, Dict[str, jnp.ndarray]]:
-    """Dynamically compress byte embeddings `[B, L, D]` into static `[B, C_max, D]` chunks.
+    """Dynamically compress byte/patch/frame embeddings `[B, L, D]` into static `[B, C_max, D]` chunks.
 
     Returns:
         chunk_emb: Pooled chunk representations `[B, C_max, D]`.
         chunk_mask: Valid chunk mask `[B, C_max]` in `{0, 1}`.
-        chunk_ids: Per-byte owning chunk index `[B, L]` in `[0, C_max - 1]`.
+        chunk_ids: Per-token owning chunk index `[B, L]` in `[0, C_max - 1]`.
         boundary_probs: Causal boundary probabilities `[B, L]`.
         boundary_hard_ste: Hard `{0, 1}` boundaries with STE `[B, L]`.
         dc_aux: Dict with `dc_ratio_loss` and `observed_compression_ratio`.
@@ -213,6 +219,7 @@ def encode_bytes_to_chunks_jax(
         valid_mask=valid_mask,
         max_patch_len=max_patch_len,
         threshold=threshold,
+        prefix=prefix,
     )
     b_hard_int = lax.stop_gradient((b_ste > 0.5).astype(jnp.int32))
     raw_ids = jnp.cumsum(b_hard_int, axis=-1) - 1  # starts at 0
@@ -230,7 +237,7 @@ def encode_bytes_to_chunks_jax(
     one_hot = jax.nn.one_hot(chunk_ids, num_classes=c_max, dtype=byte_emb.dtype)  # [B, L, C]
     w_one_hot = one_hot * weights.astype(byte_emb.dtype)[:, :, None]  # [B, L, C]
 
-    proj_in = jnp.einsum("bld,df->blf", byte_emb, params["dc.down_proj.weight"].astype(byte_emb.dtype))
+    proj_in = jnp.einsum("bld,df->blf", byte_emb, params[f"{prefix}.down_proj.weight"].astype(byte_emb.dtype))
     numer = jnp.einsum("blc,bld->bcd", w_one_hot, proj_in, preferred_element_type=jnp.float32)
     denom = jnp.sum(w_one_hot.astype(jnp.float32), axis=1, keepdims=False)[:, :, None]  # [B, C, 1]
     chunk_emb = (numer / jnp.maximum(denom, 1e-6)).astype(byte_emb.dtype)

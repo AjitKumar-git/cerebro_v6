@@ -44,44 +44,36 @@
   },
   "sources": [
     {
-      "tag": "fineweb_edu_text",
+      "tag": "deepweb",
       "modality": "text",
-      "hf_dataset": "HuggingFaceFW/fineweb-edu",
-      "hf_config": "sample-350BT",
+      "hf_dataset": "AjitKumar-Bio/DeepWeb",
+      "hf_config": null,
       "default_head_role": "draft",
-      "notes": "High-quality fluent prose for byte-chunking & language backbone."
+      "notes": "Curated web prose from AjitKumar-Bio/DeepWeb for fast gist drafting & byte chunking."
     },
     {
-      "tag": "stack_edu_code",
+      "tag": "deepcode",
       "modality": "text",
-      "hf_dataset": "HuggingFaceTB/smollm-corpus",
-      "hf_config": "python-edu",
+      "hf_dataset": "AjitKumar-Bio/DeepCode",
+      "hf_config": null,
       "default_head_role": "draft",
-      "notes": "Clean idiomatic Python & structured software code."
+      "notes": "Curated code from AjitKumar-Bio/DeepCode for syntax & structured software drafting."
     },
     {
-      "tag": "wikipedia_facts",
+      "tag": "deepmath",
       "modality": "text",
-      "hf_dataset": "wikimedia/wikipedia",
-      "hf_config": "20231101.en",
+      "hf_dataset": "AjitKumar-Bio/DeepMath",
+      "hf_config": null,
       "default_head_role": "verify",
-      "notes": "Dense factual entities & dates for DP-SBA open-book recall."
+      "notes": "Exact numeric derivations & formulas from AjitKumar-Bio/DeepMath for grounded verification."
     },
     {
-      "tag": "finemath_4plus",
+      "tag": "deepsynth",
       "modality": "text",
-      "hf_dataset": "HuggingFaceTB/finemath",
-      "hf_config": "finemath-4plus",
+      "hf_dataset": "AjitKumar-Bio/DeepSynth",
+      "hf_config": null,
       "default_head_role": "critique",
-      "notes": "Exact math derivations, proofs & quantitative reasoning."
-    },
-    {
-      "tag": "cosmopedia_v2",
-      "modality": "text",
-      "hf_dataset": "HuggingFaceTB/cosmopedia-v2",
-      "hf_config": "cosmopedia-v2",
-      "default_head_role": "critique",
-      "notes": "Pedagogical worked examples & conceptual explanations."
+      "notes": "Pedagogical worked examples & textbook critiques from AjitKumar-Bio/DeepSynth."
     },
     {
       "tag": "pixmo_cap",
@@ -155,11 +147,10 @@
       "progress_end": 0.35,
       "modality_targets": { "text": 0.65, "vision": 0.20, "audio": 0.15 },
       "source_weights": {
-        "fineweb_edu_text": 0.32,
-        "stack_edu_code": 0.10,
-        "wikipedia_facts": 0.10,
-        "finemath_4plus": 0.06,
-        "cosmopedia_v2": 0.07,
+        "deepweb": 0.36,
+        "deepcode": 0.12,
+        "deepmath": 0.09,
+        "deepsynth": 0.08,
         "pixmo_cap": 0.07,
         "llava_lcs_558k": 0.07,
         "sharegpt4v_recap": 0.04,
@@ -176,11 +167,10 @@
       "progress_end": 0.65,
       "modality_targets": { "text": 0.55, "vision": 0.25, "audio": 0.20 },
       "source_weights": {
-        "fineweb_edu_text": 0.22,
-        "stack_edu_code": 0.10,
-        "wikipedia_facts": 0.10,
-        "finemath_4plus": 0.07,
-        "cosmopedia_v2": 0.06,
+        "deepweb": 0.26,
+        "deepcode": 0.11,
+        "deepmath": 0.10,
+        "deepsynth": 0.08,
         "pixmo_cap": 0.08,
         "llava_lcs_558k": 0.06,
         "sharegpt4v_recap": 0.06,
@@ -197,11 +187,10 @@
       "progress_end": 0.85,
       "modality_targets": { "text": 0.50, "vision": 0.27, "audio": 0.23 },
       "source_weights": {
-        "fineweb_edu_text": 0.17,
-        "stack_edu_code": 0.09,
-        "wikipedia_facts": 0.08,
-        "finemath_4plus": 0.09,
-        "cosmopedia_v2": 0.07,
+        "deepweb": 0.20,
+        "deepcode": 0.10,
+        "deepmath": 0.11,
+        "deepsynth": 0.09,
         "pixmo_cap": 0.08,
         "llava_lcs_558k": 0.05,
         "sharegpt4v_recap": 0.07,
@@ -218,11 +207,10 @@
       "progress_end": 1.0,
       "modality_targets": { "text": 0.48, "vision": 0.28, "audio": 0.24 },
       "source_weights": {
-        "fineweb_edu_text": 0.14,
-        "stack_edu_code": 0.09,
-        "wikipedia_facts": 0.08,
-        "finemath_4plus": 0.10,
-        "cosmopedia_v2": 0.07,
+        "deepweb": 0.17,
+        "deepcode": 0.10,
+        "deepmath": 0.12,
+        "deepsynth": 0.09,
         "pixmo_cap": 0.08,
         "llava_lcs_558k": 0.04,
         "sharegpt4v_recap": 0.08,

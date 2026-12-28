@@ -519,11 +519,14 @@ def init_params_v6(key: jax.random.PRNGKey, config: ModelConfigV6) -> Tuple[Dict
     from .growable_engram import init_engram_shell_gates
     params.update(init_engram_shell_gates(K, gate_init=-2.0))
 
-    # 8. CerebroSpheroid V6 Pillar: H-Net Dynamic Byte Chunking (DC)
+    # 8. CerebroSpheroid V6 Pillar: H-Net Dynamic Chunking (DC) for Text, Vision & Audio
     if getattr(config, "use_hnet_dc", False):
         from .hnet_chunking import init_hnet_dc_params
         dc_key = jax.random.fold_in(key, 6001)
-        params.update(init_hnet_dc_params(dc_key, s_dim))
+        params.update(init_hnet_dc_params(dc_key, s_dim, prefix="dc"))
+        if getattr(config, "enable_multimodal", False):
+            params.update(init_hnet_dc_params(jax.random.fold_in(key, 6002), s_dim, prefix="vis_dc"))
+            params.update(init_hnet_dc_params(jax.random.fold_in(key, 6003), s_dim, prefix="aud_dc"))
 
     # 9. CerebroSpheroid V6 Pillar: Elastic Latent Recurrence (Loop-Budget Conditioning)
     if getattr(config, "use_loop_conditioning", False):
@@ -717,21 +720,76 @@ def v6_full_forward_jax(
         dc_ratio_loss = jnp.array(0.0, dtype=jnp.float32)
         obs_ratio = jnp.array(1.0, dtype=jnp.float32)
 
-    # 3. Optional Vision / Audio / Video stem fusion via project_perceptual
+    # 3. Optional Vision / Audio / Video stem fusion via project_perceptual + H-Net DC
     prefix_parts: List[jnp.ndarray] = []
+    prefix_masks: List[jnp.ndarray] = []
+    vis_dc_ratio_loss = jnp.array(0.0, dtype=jnp.float32)
+    vis_obs_ratio = jnp.array(1.0, dtype=jnp.float32)
+    aud_dc_ratio_loss = jnp.array(0.0, dtype=jnp.float32)
+    aud_obs_ratio = jnp.array(1.0, dtype=jnp.float32)
+    _dc_max_patch = int(getattr(config, "dc_max_patch_len", 16))
+    _dc_target_r = float(getattr(config, "dc_target_ratio", 4.0))
+    _dc_thresh = float(getattr(config, "dc_boundary_threshold", 0.5))
     if getattr(config, "enable_multimodal", False) and ("perceptual.linear.weight" in params):
         if images is not None and "image_stem.conv.weight" in params:
-            prefix_parts.append(project_perceptual(params, encode_image_stem(params, images, patch_size=int(getattr(config, "image_patch_size", 16)))))
+            vis_toks = project_perceptual(params, encode_image_stem(params, images, patch_size=int(getattr(config, "image_patch_size", 16))))
+            if use_dc and ("vis_dc.down_proj.weight" in params) and vis_toks.shape[1] > 1:
+                vis_toks, vis_mask, _, _, _, vis_dc_aux = encode_bytes_to_chunks_jax(
+                    params,
+                    vis_toks.astype(c_emb.dtype),
+                    max_patch_len=_dc_max_patch,
+                    target_ratio=_dc_target_r,
+                    threshold=_dc_thresh,
+                    prefix="vis_dc",
+                )
+                vis_dc_ratio_loss = vis_dc_aux["dc_ratio_loss"]
+                vis_obs_ratio = vis_dc_aux["observed_compression_ratio"]
+            else:
+                vis_mask = jnp.ones((bsz, vis_toks.shape[1]), dtype=jnp.float32)
+            prefix_parts.append(vis_toks)
+            prefix_masks.append(vis_mask)
         if audio is not None and "audio_stem.conv.weight" in params:
-            prefix_parts.append(project_perceptual(params, encode_audio_stem(params, audio)))
+            aud_toks = project_perceptual(params, encode_audio_stem(params, audio))
+            if use_dc and ("aud_dc.down_proj.weight" in params) and aud_toks.shape[1] > 1:
+                aud_toks, aud_mask, _, _, _, aud_dc_aux = encode_bytes_to_chunks_jax(
+                    params,
+                    aud_toks.astype(c_emb.dtype),
+                    max_patch_len=_dc_max_patch,
+                    target_ratio=_dc_target_r,
+                    threshold=_dc_thresh,
+                    prefix="aud_dc",
+                )
+                aud_dc_ratio_loss = aud_dc_aux["dc_ratio_loss"]
+                aud_obs_ratio = aud_dc_aux["observed_compression_ratio"]
+            else:
+                aud_mask = jnp.ones((bsz, aud_toks.shape[1]), dtype=jnp.float32)
+            prefix_parts.append(aud_toks)
+            prefix_masks.append(aud_mask)
         if video is not None and "image_stem.conv.weight" in params:
-            prefix_parts.append(project_perceptual(params, encode_video_stem(params, video, patch_size=int(getattr(config, "image_patch_size", 16)))))
+            vid_toks = project_perceptual(params, encode_video_stem(params, video, patch_size=int(getattr(config, "image_patch_size", 16))))
+            if use_dc and ("vis_dc.down_proj.weight" in params) and vid_toks.shape[1] > 1:
+                vid_toks, vid_mask, _, _, _, vid_dc_aux = encode_bytes_to_chunks_jax(
+                    params,
+                    vid_toks.astype(c_emb.dtype),
+                    max_patch_len=_dc_max_patch,
+                    target_ratio=_dc_target_r,
+                    threshold=_dc_thresh,
+                    prefix="vis_dc",
+                )
+                vis_dc_ratio_loss = vis_dc_ratio_loss + vid_dc_aux["dc_ratio_loss"]
+                vis_obs_ratio = vid_dc_aux["observed_compression_ratio"]
+            else:
+                vid_mask = jnp.ones((bsz, vid_toks.shape[1]), dtype=jnp.float32)
+            prefix_parts.append(vid_toks)
+            prefix_masks.append(vid_mask)
+
+    dc_ratio_loss = dc_ratio_loss + vis_dc_ratio_loss + aud_dc_ratio_loss
 
     if prefix_parts:
         mm_prefix = jnp.concatenate(prefix_parts, axis=1)
         mm_len = mm_prefix.shape[1]
         enc_in = jnp.concatenate([mm_prefix.astype(c_emb.dtype), c_emb], axis=1)
-        mm_mask = jnp.ones((bsz, mm_len), dtype=jnp.float32)
+        mm_mask = jnp.concatenate(prefix_masks, axis=1)
         enc_mask = jnp.concatenate([mm_mask, c_mask], axis=1)
     else:
         mm_len = 0
@@ -876,6 +934,10 @@ def v6_full_forward_jax(
     aux = {
         "dc_ratio_loss": dc_ratio_loss,
         "observed_compression_ratio": obs_ratio,
+        "vis_dc_ratio_loss": vis_dc_ratio_loss,
+        "vis_compression_ratio": vis_obs_ratio,
+        "aud_dc_ratio_loss": aud_dc_ratio_loss,
+        "aud_compression_ratio": aud_obs_ratio,
         "ponder_cost": ponder_cost,
         "energy_loss": energy_loss,
         "engram_shell_sparsity_loss": _eg_sparsity_loss,

@@ -122,15 +122,25 @@ def test_trimodal_pretrain_grads_and_text_causality():
     auds = jax.random.uniform(jax.random.PRNGKey(10), (1, 3200), minval=-1.0, maxval=1.0)
 
     def _loss(p):
-        logits, _ = v6_full_forward_jax(
+        logits, aux = v6_full_forward_jax(
             p, buffers, toks, cfg, images=imgs, audio=auds, loop_budget=2, is_training=True
         )
         sl = logits[:, :-1, :].astype(jnp.float32)
-        return -jnp.mean(jnp.take_along_axis(jax.nn.log_softmax(sl, axis=-1), toks[:, 1:, None], axis=-1))
+        ce = -jnp.mean(jnp.take_along_axis(jax.nn.log_softmax(sl, axis=-1), toks[:, 1:, None], axis=-1))
+        return ce + 0.03 * aux["dc_ratio_loss"], aux
 
-    lv, grads = jax.value_and_grad(_loss)(params)
+    (lv, aux), grads = jax.value_and_grad(_loss, has_aux=True)(params)
     assert jnp.isfinite(lv)
-    for k in ("image_stem.conv.weight", "audio_stem.conv.weight", "perceptual.linear.weight", "sensory.embedding.weight"):
+    assert float(aux["vis_compression_ratio"]) >= 1.0
+    assert float(aux["aud_compression_ratio"]) >= 1.0
+    for k in (
+        "image_stem.conv.weight",
+        "audio_stem.conv.weight",
+        "perceptual.linear.weight",
+        "sensory.embedding.weight",
+        "vis_dc.down_proj.weight",
+        "aud_dc.down_proj.weight",
+    ):
         gn = float(jnp.linalg.norm(grads[k]))
         assert np.isfinite(gn) and gn > 0.0, f"Expected live non-zero grad for {k}, got {gn}"
 
