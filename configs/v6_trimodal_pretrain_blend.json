@@ -95,7 +95,7 @@
       "tag": "sharegpt4v_recap",
       "modality": "vision",
       "hf_dataset": "Lin-Chen/ShareGPT4V",
-      "hf_config": null,
+      "hf_config": "ShareGPT4V",
       "default_head_role": "verify",
       "notes": "Detailed descriptive captions spanning objects, layout, text & spatial relations."
     },
@@ -112,8 +112,9 @@
       "modality": "audio",
       "hf_dataset": "openslr/librispeech_asr",
       "hf_config": "all",
+      "hf_split": "train.clean.360",
       "default_head_role": "verify",
-      "notes": "Clean 16 kHz mono speech-to-text alignment (960 hours)."
+      "notes": "Clean 16 kHz mono speech-to-text alignment (360h clean split)."
     },
     {
       "tag": "common_voice_en",
@@ -136,6 +137,7 @@
       "modality": "audio",
       "hf_dataset": "cvssp/WavCaps",
       "hf_config": null,
+      "hf_split": "test",
       "default_head_role": "critique",
       "notes": "Broad acoustic scene descriptions, sound effects & multi-event reasoning."
     }

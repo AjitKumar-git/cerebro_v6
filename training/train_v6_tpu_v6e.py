@@ -77,16 +77,17 @@ def _make_batch_iterator(
         for tag, src in blend.sources.items():
             try:
                 cfg_name = getattr(src, "hf_config", None)
+                hf_split = getattr(src, "hf_split", None) or "train"
                 iters[tag] = iter(
                     load_dataset(
                         src.hf_dataset,
                         name=cfg_name,
-                        split="train",
+                        split=hf_split,
                         streaming=True,
                         token=hf_token,
                     )
                 )
-                print(f"[data] Streaming ({getattr(src, 'modality', 'text')}): {src.hf_dataset}", flush=True)
+                print(f"[data] Streaming ({getattr(src, 'modality', 'text')}): {src.hf_dataset} [{hf_split}]", flush=True)
             except Exception as exc:
                 print(f"[data] Skipped {src.hf_dataset}: {exc}", flush=True)
     text_buf: List[int] = []
@@ -285,8 +286,8 @@ def main() -> None:
     parser.add_argument("--engram-hash-mode", type=str, default="auto", choices=["auto", "dc_poly", "dc_fnv"], help="DC chunk hash mode: dc_poly (parallel O(log L) associative_scan), dc_fnv (legacy serial scan), or auto")
     parser.add_argument("--grow-threshold", type=float, default=0.75)
     parser.add_argument("--xla-cache-dir", type=str, default="./checkpoints/xla_cache", help="Persistent JAX XLA compilation cache dir (zero recompile after restarts)")
-    parser.add_argument("--matmul-precision", type=str, default="bfloat16", choices=["default", "bfloat16", "high", "highest"], help="XLA matmul precision (bfloat16 uses TPU MXU / Tensor Cores with FP32 accum)")
-    parser.add_argument("--compute-dtype", type=str, default="bfloat16", choices=["bfloat16", "float32"], help="Forward/backward activation & 2D+ weight dtype (FP32 master weights & AdamW kept)")
+    parser.add_argument("--matmul-precision", type=str, default="auto", choices=["auto", "default", "bfloat16", "high", "highest"], help="XLA matmul precision (auto picks bfloat16 on TPU/Ampere+, default on T4/older GPUs)")
+    parser.add_argument("--compute-dtype", type=str, default="auto", choices=["auto", "bfloat16", "float32"], help="Forward/backward activation & 2D+ weight dtype (auto picks bfloat16 on TPU/Ampere+, float32 on T4/older GPUs)")
     parser.add_argument("--util-every", type=int, default=0, help="Host-sync interval for Engram utilization tracking (0 = match log-every, eliminates per-step stalls)")
     parser.add_argument("--prefix-choices", type=str, default="0,16,64")
     parser.add_argument("--trimodal", action=argparse.BooleanOptionalAction, default=True, help="Enable trimodal (text + image + audio) pretraining blend so image_stem, audio_stem, and perceptual.* train from Step 0")
@@ -313,6 +314,15 @@ def main() -> None:
     prefix_choices = tuple(int(x.strip()) for x in args.prefix_choices.split(",") if x.strip())
 
     os.makedirs(args.ckpt_dir, exist_ok=True)
+    dev_kind = devices[0].device_kind.lower()
+    _has_bf16_tc = (
+        ("tpu" in dev_kind)
+        or any(tok_g in dev_kind for tok_g in ("a100", "a10", "a800", "h100", "h200", "l4", "l40", "b100", "b200", "rtx 30", "rtx 40", "rtx 50", "rtx a", "3090", "3080", "3070", "3060", "3050", "4090", "4080", "4070", "4060", "5090", "5080"))
+    )
+    if args.compute_dtype == "auto":
+        args.compute_dtype = "bfloat16" if _has_bf16_tc else "float32"
+    if args.matmul_precision == "auto":
+        args.matmul_precision = "bfloat16" if _has_bf16_tc else "default"
     if args.matmul_precision and args.matmul_precision != "default":
         jax.config.update("jax_default_matmul_precision", args.matmul_precision)
     if args.xla_cache_dir:

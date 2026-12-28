@@ -36,6 +36,7 @@ class TrimodalSource:
     hf_config: Optional[str]
     default_head_role: str
     notes: str = ""
+    hf_split: str = "train"
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,7 @@ class TrimodalBlendScheduler:
                 hf_config=s.get("hf_config"),
                 default_head_role=str(s.get("default_head_role", "draft")),
                 notes=str(s.get("notes", "")),
+                hf_split=str(s.get("hf_split") or "train"),
             )
             self.sources[src.tag] = src
 
