@@ -97,8 +97,6 @@ def _make_batch_iterator(
 
 def _replicate(tree: Any, n_dev: int) -> Any:
     devs = jax.devices()[:n_dev]
-    if hasattr(jax, "device_put_replicated"):
-        return jax.device_put_replicated(tree, devs)
     from jax.sharding import Mesh, NamedSharding, PartitionSpec
     sharding = NamedSharding(Mesh(np.array(devs), ("dp",)), PartitionSpec("dp"))
     return jax.tree_util.tree_map(
