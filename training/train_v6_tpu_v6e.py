@@ -482,7 +482,9 @@ def main() -> None:
             )
             return total, (reg, aux["observed_compression_ratio"], jepa_v, aux["engram_last_idx"], aux["engram_shell_gates"])
 
-        @functools.partial(jax.pmap, axis_name="dp", donate_argnums=(0, 2, 3))
+        _donate = (0, 2, 3) if "tpu" in dev_kind else ()
+
+        @functools.partial(jax.pmap, axis_name="dp", donate_argnums=_donate)
         def _step_fn(p, bufs, ms, vs, x_batch, img_batch, aud_batch, step_arr, lr_arr):
             if args.grad_accum <= 1:
                 (loss_v, (reg_v, dc_v, jepa_v, last_idx, sgates)), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
@@ -614,6 +616,7 @@ def main() -> None:
     dummy_img_shape = (n_dev, args.grad_accum, args.batch_per_chip, 1) if args.grad_accum > 1 else (n_dev, args.batch_per_chip, 1)
     dummy_img_rep = jnp.zeros(dummy_img_shape, dtype=jnp.float32)
 
+    last_ck = None
     for step_i in range(start_step + 1, total_steps + 1):
         cur_step = step_i
         c = int(rng.choice(cfg.loop_budget_choices))
@@ -624,7 +627,14 @@ def main() -> None:
         has_aud = raw_aud is not None
         ck = (len(specs), c, p_len, has_img, has_aud)
         if ck not in cache:
+            if n_dev > 1 and "tpu" not in dev_kind:
+                # Drain pending async GPU work before compiling/entering a new NCCL clique
+                jax.block_until_ready(rep_params)
             cache[ck] = _compile_step(tuple(specs), c, p_len, has_img, has_aud)
+        elif ck != last_ck and n_dev > 1 and "tpu" not in dev_kind:
+            # Ensure both GPU ranks finish the previous pmap executable before switching cliques
+            jax.block_until_ready(rep_params)
+        last_ck = ck
 
         if args.grad_accum > 1:
             batch = raw_batch.reshape(n_dev, args.grad_accum, args.batch_per_chip, args.seq_len)
