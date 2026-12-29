@@ -58,6 +58,33 @@ from src.v6_trimodal_blend import (
 set_model_family("v6")
 
 
+def _prefetch_iterator(it: Any, maxsize: int = 12):
+    """Overlap HF streaming + PIL/audio decoding on a background thread so the TPU never starves."""
+    import queue
+    import threading
+    q: "queue.Queue[Any]" = queue.Queue(maxsize=max(1, int(maxsize)))
+    _sentinel = object()
+
+    def _producer() -> None:
+        try:
+            for item in it:
+                q.put(item)
+        except Exception as exc:
+            q.put((_sentinel, exc))
+        finally:
+            q.put(_sentinel)
+
+    t = threading.Thread(target=_producer, daemon=True, name="v6_batch_prefetch")
+    t.start()
+    while True:
+        item = q.get()
+        if item is _sentinel:
+            break
+        if isinstance(item, tuple) and len(item) == 2 and item[0] is _sentinel:
+            raise item[1]
+        yield item
+
+
 def _make_batch_iterator(
     blend: Any,
     tok: ByteTokenizerV6,
@@ -591,17 +618,20 @@ def main() -> None:
         print(f"[autotune] Updated schedule: batch={args.batch_per_chip}/chip x {n_dev} = {eff_batch} | TotalSteps={total_steps:,}", flush=True)
 
     cur_step = start_step
-    batch_iter = _make_batch_iterator(
-        blend,
-        tok,
-        hf_token,
-        eff_batch,
-        args.seq_len,
-        lambda: min(1.0, cur_step / max(1, total_steps)),
-        trimodal=args.trimodal,
-        image_size=args.image_size,
-        audio_samples=args.audio_samples,
-        allow_synthetic_mm=args.allow_synthetic_mm,
+    batch_iter = _prefetch_iterator(
+        _make_batch_iterator(
+            blend,
+            tok,
+            hf_token,
+            eff_batch,
+            args.seq_len,
+            lambda: min(1.0, cur_step / max(1, total_steps)),
+            trimodal=args.trimodal,
+            image_size=args.image_size,
+            audio_samples=args.audio_samples,
+            allow_synthetic_mm=args.allow_synthetic_mm,
+        ),
+        maxsize=12,
     )
     visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_)
     logger = V5LogTracker(
