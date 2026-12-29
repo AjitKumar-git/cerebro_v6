@@ -1964,13 +1964,27 @@ if ($action === 'upload_chunk') {
             $fh = @fopen($part_file, 'rb');
             if ($fh && $part_size >= 16) {
                 $hdr = fread($fh, 9);
-                fclose($fh);
                 if (strlen($hdr) === 9) {
                     $hdr_len = unpack('P', substr($hdr, 0, 8))[1];
                     if ($hdr_len > 0 && $hdr_len < 10485760 && (8 + $hdr_len) <= $part_size && $hdr[8] === '{') {
-                        $is_valid_zip = true;
+                        fseek($fh, 8);
+                        $json_bytes = fread($fh, $hdr_len);
+                        $st_hdr = (strlen($json_bytes) === $hdr_len) ? json_decode($json_bytes, true) : null;
+                        if (is_array($st_hdr) && count($st_hdr) > 0) {
+                            $max_end = 0;
+                            foreach ($st_hdr as $k => $v) {
+                                if ($k !== '__metadata__' && is_array($v) && isset($v['data_offsets'][1])) {
+                                    $end_off = intval($v['data_offsets'][1]);
+                                    if ($end_off > $max_end) $max_end = $end_off;
+                                }
+                            }
+                            if ((8 + $hdr_len + $max_end) <= $part_size) {
+                                $is_valid_zip = true;
+                            }
+                        }
                     }
                 }
+                fclose($fh);
             } elseif ($fh) {
                 fclose($fh);
             }
