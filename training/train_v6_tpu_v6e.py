@@ -442,8 +442,8 @@ def main() -> None:
             tree,
         )
 
-    def _compile_step(active_specs: Tuple[EngramShardSpec, ...], c: int, p_len: int, has_img: bool, has_aud: bool):
-        def _loss_fn(p, bufs, x, img, aud, step_scalar):
+    def _compile_step(active_specs: Tuple[EngramShardSpec, ...], has_img: bool, has_aud: bool):
+        def _loss_fn(p, bufs, x, img, aud, step_scalar, c_scalar, p_scalar):
             p_fwd = _cast_for_compute(p)
             jepa_k = jax.random.fold_in(jax.random.PRNGKey(6004), step_scalar.astype(jnp.int32))
             logits, aux = v6_full_forward_jax(
@@ -453,8 +453,8 @@ def main() -> None:
                 cfg,
                 images=(img if has_img else None),
                 audio=(aud if has_aud else None),
-                loop_budget=c,
-                prefix_len=(p_len if p_len > 0 else None),
+                loop_budget_dynamic=c_scalar,
+                prefix_len_dynamic=p_scalar,
                 engram_specs=active_specs,
                 engram_shell_target_frac=args.engram_target_frac,
                 engram_fast_dc_hash=use_fast_dc_hash,
@@ -485,17 +485,17 @@ def main() -> None:
         _donate = (0, 2, 3) if "tpu" in dev_kind else ()
 
         @functools.partial(jax.pmap, axis_name="dp", donate_argnums=_donate)
-        def _step_fn(p, bufs, ms, vs, x_batch, img_batch, aud_batch, step_arr, lr_arr):
+        def _step_fn(p, bufs, ms, vs, x_batch, img_batch, aud_batch, step_arr, lr_arr, c_arr, p_arr):
             if args.grad_accum <= 1:
                 (loss_v, (reg_v, dc_v, jepa_v, last_idx, sgates)), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
-                    p, bufs, x_batch, img_batch, aud_batch, step_arr
+                    p, bufs, x_batch, img_batch, aud_batch, step_arr, c_arr, p_arr
                 )
             else:
                 def _accum_body(carry, xb_tup):
                     xb, ib, ab = xb_tup
                     g_acc, l_acc, r_acc, d_acc, j_acc, _ = carry
                     (lv, (rv, dv, jv, lidx, sg)), g = jax.value_and_grad(_loss_fn, has_aux=True)(
-                        p, bufs, xb, ib, ab, step_arr
+                        p, bufs, xb, ib, ab, step_arr, c_arr, p_arr
                     )
                     g_acc = jax.tree_util.tree_map(lambda a, b: a + b, g_acc, g)
                     return (g_acc, l_acc + lv, r_acc + rv, d_acc + dv, j_acc + jv, lidx), sg
@@ -608,7 +608,7 @@ def main() -> None:
         total_steps, args.target_tokens, tok_per_step, start_step, args.scmer_lambda, args.scmer_margin
     )
     rng = random.Random(42)
-    cache: Dict[Tuple[int, int, int, bool, bool], Any] = {}
+    cache: Dict[Tuple[int, bool, bool], Any] = {}
     last_loss = 0.0
     util_every = args.util_every if args.util_every > 0 else max(1, args.log_every)
     util = 0.0
@@ -625,12 +625,13 @@ def main() -> None:
         raw_batch, raw_img, raw_aud, mod_name = next(batch_iter)
         has_img = raw_img is not None
         has_aud = raw_aud is not None
-        ck = (len(specs), c, p_len, has_img, has_aud)
+        ck = (len(specs), has_img, has_aud)
         if ck not in cache:
             if n_dev > 1 and "tpu" not in dev_kind:
                 # Drain pending async GPU work before compiling/entering a new NCCL clique
                 jax.block_until_ready(rep_params)
-            cache[ck] = _compile_step(tuple(specs), c, p_len, has_img, has_aud)
+            print(f"[xla] Compiling executable for shards={len(specs)} img={has_img} aud={has_aud} (dynamic C & P -> 1 graph for all budgets/prefixes)", flush=True)
+            cache[ck] = _compile_step(tuple(specs), has_img, has_aud)
         elif ck != last_ck and n_dev > 1 and "tpu" not in dev_kind:
             # Ensure both GPU ranks finish the previous pmap executable before switching cliques
             jax.block_until_ready(rep_params)
@@ -647,9 +648,11 @@ def main() -> None:
         lr_now = cosine_lr(step_i, total_steps, args.warmup_steps, args.peak_lr, args.min_lr)
         step_rep = jnp.full((n_dev,), step_i, dtype=jnp.int32)
         lr_rep = jnp.full((n_dev,), lr_now, dtype=jnp.float32)
+        c_rep = jnp.full((n_dev,), c, dtype=jnp.int32)
+        p_rep = jnp.full((n_dev,), p_len, dtype=jnp.int32)
 
         rep_params, rep_m, rep_v, lv, reg_v, dc_v, jepa_v, last_idx, sgates, gn, clipped = cache[ck](
-            rep_params, rep_buffers, rep_m, rep_v, jnp.asarray(batch), img_b, aud_b, step_rep, lr_rep
+            rep_params, rep_buffers, rep_m, rep_v, jnp.asarray(batch), img_b, aud_b, step_rep, lr_rep, c_rep, p_rep
         )
         need_log = (step_i == start_step + 1 or step_i % args.log_every == 0 or step_i == total_steps)
         need_save = (args.save_every > 0 and step_i % args.save_every == 0)

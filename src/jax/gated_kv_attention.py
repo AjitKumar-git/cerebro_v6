@@ -80,7 +80,7 @@ def build_gated_bi_bias_jax(
     if prefix_len is None:
         in_prefix = jnp.ones((q_len, k_len), dtype=jnp.bool_)
     else:
-        p = int(prefix_len)
+        p = jnp.asarray(prefix_len, dtype=jnp.int32)
         in_prefix = (qi < p) & (kj < p)
 
     # Start with zeros everywhere; apply per-head soft gate to in-prefix future,
@@ -201,3 +201,36 @@ def kv_to_output_causal_jax(
     ctx = jnp.einsum("bhqk,bhkd->bhqd", attn.astype(v_all.dtype), v_all, preferred_element_type=jnp.float32)
     ctx_flat = ctx.swapaxes(1, 2).reshape(bsz, t_out, dim).astype(output_tokens_emb.dtype)
     return output_tokens_emb + jnp.einsum("btd,df->btf", ctx_flat, params["kv_bi.o_proj.weight"])
+
+
+def gated_prefix_self_attn_jax(
+    params: Dict[str, jnp.ndarray],
+    hidden: jnp.ndarray,
+    num_heads: int,
+    prefix_len: jnp.ndarray | int,
+    valid_mask: Optional[jnp.ndarray] = None,
+) -> jnp.ndarray:
+    """Single static-shape Gated Bidirectional prefix + Causal output attention.
+
+    Supports a **dynamic** `prefix_len` JAX tracer so XLA compiles ONE graph
+    across all `prefix_len` values (`0, 16, 64, ...`) with zero recompilation.
+    """
+    bsz, seq_len, dim = hidden.shape
+    head_dim = dim // num_heads
+    h = _rms_norm(hidden, params["kv_bi.norm.weight"])
+
+    q = jnp.einsum("bpd,df->bpf", h, params["kv_bi.q_proj.weight"].astype(h.dtype)).reshape(bsz, seq_len, num_heads, head_dim).swapaxes(1, 2)
+    k = jnp.einsum("bpd,df->bpf", h, params["kv_bi.k_proj.weight"].astype(h.dtype)).reshape(bsz, seq_len, num_heads, head_dim).swapaxes(1, 2)
+    v = jnp.einsum("bpd,df->bpf", h, params["kv_bi.v_proj.weight"].astype(h.dtype)).reshape(bsz, seq_len, num_heads, head_dim).swapaxes(1, 2)
+
+    scale = 1.0 / math.sqrt(float(head_dim))
+    logits = jnp.einsum("bhqd,bhkd->bhqk", q, k, preferred_element_type=jnp.float32) * scale
+    logits = logits + build_gated_bi_bias_jax(seq_len, seq_len, params["kv_bi.gate_logits"], prefix_len=prefix_len)
+    if valid_mask is not None:
+        vm = valid_mask.astype(jnp.float32)[:, None, None, :]
+        logits = jnp.where(vm > 0.5, logits, -1e9)
+
+    attn = jax.nn.softmax(logits, axis=-1)
+    ctx = jnp.einsum("bhqk,bhkd->bhqd", attn.astype(v.dtype), v, preferred_element_type=jnp.float32)
+    ctx_flat = ctx.swapaxes(1, 2).reshape(bsz, seq_len, dim).astype(hidden.dtype)
+    return hidden + jnp.einsum("bpd,df->bpf", ctx_flat, params["kv_bi.o_proj.weight"].astype(hidden.dtype))

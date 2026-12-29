@@ -670,9 +670,11 @@ def v6_full_forward_jax(
     video: Optional[jnp.ndarray] = None,
     valid_mask: Optional[jnp.ndarray] = None,
     loop_budget: Optional[int] = None,
+    loop_budget_dynamic: Optional[jnp.ndarray] = None,
     is_training: bool = True,
     max_chunks: Optional[int] = None,
     prefix_len: Optional[int] = None,
+    prefix_len_dynamic: Optional[jnp.ndarray] = None,
     use_remat: Optional[bool] = None,
     engram_specs: Optional[Any] = None,
     engram_shell_target_frac: float = 0.10,
@@ -825,7 +827,10 @@ def v6_full_forward_jax(
 
     # 5. Strictly Causal Per-Position Concentric Spheroid Core (ALL K shells unlocked)
     #    Uses sharp per-token chunk_flux[t] (no cumulative-mean blurring, zero future leak!).
+    _use_dyn_budget = loop_budget_dynamic is not None
+    _max_budget = max(int(b) for b in getattr(config, "loop_budget_choices", (int(getattr(config, "max_thinking_cycles", 8)),)))
     eff_budget = int(loop_budget) if loop_budget is not None else int(getattr(config, "thinking_cycles", 2))
+    _eff_budget_out = jnp.asarray(loop_budget_dynamic, dtype=jnp.int32) if _use_dyn_budget else jnp.array(eff_budget, dtype=jnp.int32)
     _c_len = chunk_flux.shape[1]
     init_state = jnp.broadcast_to(
         chunk_flux.reshape(bsz * _c_len, 1, config.surface_dim),
@@ -877,7 +882,9 @@ def v6_full_forward_jax(
         sensory_kv=None,
         return_energy=True,
         use_remat=_auto_remat,
-        total_cycles_override=eff_budget,
+        total_cycles_override=(None if _use_dyn_budget else eff_budget),
+        total_cycles_dynamic=(_eff_budget_out if _use_dyn_budget else None),
+        max_cycles_dynamic=(_max_budget if _use_dyn_budget else None),
     )
     # Prevent exponential ~1.9x^C RMS blowup across C=1..8 before tract recirculation & readout
     _init_rms = jnp.sqrt(jnp.mean(jnp.square(init_state.astype(jnp.float32)), axis=(1, 2), keepdims=True) + 1e-8)
@@ -886,10 +893,12 @@ def v6_full_forward_jax(
     # Learnable strictly outward-only axonal tract loop recirculation (zero 0->K-1 wraparound)
     if bool(getattr(config, "use_learnable_tracts", False)) and ("tract.src_logits" in params):
         from .learnable_tracts import learnable_tract_loop_step_jax
+        _tract_only = bool(getattr(config, "use_tract_only_loop", True))
         core_state, _ = learnable_tract_loop_step_jax(
             params,
             core_state,
-            num_cycles=eff_budget if bool(getattr(config, "use_tract_only_loop", True)) else 1,
+            num_cycles=(_eff_budget_out if (_use_dyn_budget and _tract_only) else (eff_budget if _tract_only else 1)),
+            max_cycles=(_max_budget if (_use_dyn_budget and _tract_only) else None),
             temperature=float(getattr(config, "tract_temperature", 1.0)),
             mix_max=float(getattr(config, "shortcut_mix_max", 0.20)),
         )
@@ -906,6 +915,20 @@ def v6_full_forward_jax(
 
     # Optional Gated Bidirectional Input -> KV -> Output builder on prefix_len
     if (
+        prefix_len_dynamic is not None
+        and bool(getattr(config, "use_gated_bidirectional_kv", False))
+        and ("kv_bi.gate_logits" in params)
+    ):
+        from .gated_kv_attention import gated_prefix_self_attn_jax
+        _p_dyn = jnp.asarray(prefix_len_dynamic, dtype=jnp.int32)
+        _num_h_kv = int(getattr(config, "num_heads", 8))
+        chunk_out = lax.cond(
+            (_p_dyn > 0) & (_p_dyn < _c_len),
+            lambda x: gated_prefix_self_attn_jax(params, x, num_heads=_num_h_kv, prefix_len=_p_dyn),
+            lambda x: x,
+            chunk_out,
+        )
+    elif (
         prefix_len is not None
         and 0 < int(prefix_len) < _c_len
         and bool(getattr(config, "use_gated_bidirectional_kv", False))
@@ -964,7 +987,7 @@ def v6_full_forward_jax(
         "engram_shell_sparsity_loss": _eg_sparsity_loss,
         "engram_shell_gates": _eg_shell_gates,
         "engram_last_idx": _eg_last_idx,
-        "loop_budget": jnp.array(eff_budget, dtype=jnp.int32),
+        "loop_budget": _eff_budget_out,
     }
     return logits, aux
 
@@ -2202,6 +2225,8 @@ def deliberate_cycles_jax(
     attn_mask: Optional[jnp.ndarray] = None,
     use_remat: bool = False,
     total_cycles_override: Optional[int] = None,
+    total_cycles_dynamic: Optional[jnp.ndarray] = None,
+    max_cycles_dynamic: Optional[int] = None,
 ) -> Union[
     Tuple[jnp.ndarray, jnp.ndarray],
     Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
@@ -2387,14 +2412,22 @@ def deliberate_cycles_jax(
             use_remat=use_remat,
             shortcut_dropout_key=step_drop_key,
         )
-        step_energy = jnp.mean((raw_next.astype(jnp.float32) - probed_state.astype(jnp.float32)) ** 2)
+        # Scale-invariant relative step energy so uncontracted deep loops (C=4..8)
+        # never drown out CE loss with ~3.6^C exponential RMS growth.
+        _p_f32 = probed_state.astype(jnp.float32)
+        _r_f32 = raw_next.astype(jnp.float32)
+        _ref_ms = jnp.mean(jnp.square(_p_f32)) + 1e-6
+        step_energy = jnp.mean(jnp.square(_r_f32 - _p_f32)) / _ref_ms
         if use_contract:
             alpha = (delib_decay ** step_idx).astype(st_dtype)
             updated = probed_state + alpha * (raw_next - probed_state)
             norm_up = jnp.sqrt(jnp.sum(jnp.square(updated.astype(jnp.float32)), axis=-1, keepdims=True) + 1e-8).astype(st_dtype)
             next_state = ((updated / norm_up) * target_scale).astype(st_dtype)
         else:
-            next_state = raw_next.astype(st_dtype)
+            # Bound per-cycle RMS to prevent exponential ~1.9x^C growth across C=1..8
+            _init_rms_t = jnp.sqrt(jnp.mean(jnp.square(state.astype(jnp.float32)), axis=(1, 2), keepdims=True) + 1e-8)
+            _cur_rms = jnp.sqrt(jnp.mean(jnp.square(_r_f32), axis=(1, 2), keepdims=True) + 1e-8)
+            next_state = (_r_f32 * jnp.minimum(1.0, (1.5 * _init_rms_t) / _cur_rms)).astype(st_dtype)
         return next_state, step_energy
 
     def _format_return(final_s, p_cost, tot_energy, h_logits=None):
@@ -2403,6 +2436,39 @@ def deliberate_cycles_jax(
         if return_energy:
             return final_s, p_cost, tot_energy
         return final_s, p_cost
+
+    _dyn_cycles = jnp.asarray(total_cycles_dynamic, dtype=jnp.int32) if total_cycles_dynamic is not None else None
+    _dyn_raw_bptt = int(getattr(config, "thinking_bptt_cycles", 0)) if (config is not None and is_training) else 0
+    if _dyn_cycles is not None and not use_adapt:
+        max_c = max(1, int(max_cycles_dynamic) if max_cycles_dynamic is not None else max(int(b) for b in getattr(config, "loop_budget_choices", (cycles,))))
+        _dyn_cutoff = jnp.maximum(0, _dyn_cycles - _dyn_raw_bptt) if _dyn_raw_bptt > 0 else jnp.int32(0)
+
+        def _dyn_step_fn(carry, step_idx):
+            curr_state, cum_energy = carry
+
+            def _run_grad(inp):
+                ns, se = _single_cycle(inp[0], step_idx)
+                return ns, inp[1] + se
+
+            def _run_sg(inp):
+                ns, se = _single_cycle(inp[0], step_idx)
+                return lax.stop_gradient(ns), lax.stop_gradient(inp[1] + se)
+
+            def _run_active(inp):
+                if _dyn_raw_bptt > 0:
+                    return lax.cond(step_idx < _dyn_cutoff, _run_sg, _run_grad, inp)
+                return _run_grad(inp)
+
+            out_carry = lax.cond(step_idx < _dyn_cycles, _run_active, lambda inp: inp, (curr_state, cum_energy))
+            return out_carry, None
+
+        (final_state, total_energy), _ = lax.scan(
+            _dyn_step_fn,
+            (state, jnp.array(0.0, dtype=jnp.float32)),
+            jnp.arange(max_c, dtype=jnp.int32),
+        )
+        mean_energy = total_energy / jnp.maximum(_dyn_cycles.astype(jnp.float32), 1.0)
+        return _format_return(final_state, jnp.array(0.0, dtype=jnp.float32), mean_energy, None)
 
     if not use_adapt:
         def step_fn(carry, step_idx):
@@ -2424,7 +2490,8 @@ def deliberate_cycles_jax(
             init_fixed_carry,
             jnp.arange(bptt_cutoff, cycles, dtype=jnp.int32),
         )
-        return _format_return(final_state, jnp.array(0.0, dtype=jnp.float32), total_energy, None)
+        mean_energy = total_energy / float(max(1, cycles))
+        return _format_return(final_state, jnp.array(0.0, dtype=jnp.float32), mean_energy, None)
 
     threshold = float(getattr(config, "thinking_halt_threshold", 0.75))
     w_gate = params["core.halting_gate.weight"].astype(jnp.float32)

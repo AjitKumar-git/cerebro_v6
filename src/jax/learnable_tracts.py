@@ -163,7 +163,8 @@ def learnable_tract_loop_step_jax(
     params: Dict[str, jnp.ndarray],
     state: jnp.ndarray,
     *,
-    num_cycles: int = 2,
+    num_cycles: int | jnp.ndarray = 2,
+    max_cycles: Optional[int] = None,
     temperature: float = 1.0,
     tok_gates: Optional[jnp.ndarray] = None,
     mix_max: float = 0.20,
@@ -173,8 +174,14 @@ def learnable_tract_loop_step_jax(
     Replaces any blunt global `0 -> K-1` full-circulation wraparound: across every
     loop cycle, outward feedback moves strictly along the learned `(src < dst)`
     axonal tract pairs (`tract.src_logits`, `tract.dst_logits`).
+
+    When `max_cycles` is provided (or `num_cycles` is a dynamic JAX tracer), runs
+    a single static `lax.scan` over `max_cycles` and skips steps `>= num_cycles`
+    via `lax.cond` so XLA compiles ONE graph across all loop budgets.
     """
-    c = max(1, int(num_cycles))
+    is_dynamic = (max_cycles is not None) or isinstance(num_cycles, jax.Array)
+    c_static = max(1, int(max_cycles)) if max_cycles is not None else (8 if isinstance(num_cycles, jax.Array) else max(1, int(num_cycles)))
+    c_dyn = jnp.asarray(num_cycles, dtype=jnp.int32) if is_dynamic else None
     st_dtype = state.dtype
     target_rms = jnp.sqrt(
         jnp.mean(jnp.square(state.astype(jnp.float32)), axis=(1, 2), keepdims=True) + 1e-8
@@ -189,7 +196,7 @@ def learnable_tract_loop_step_jax(
     flat_idx = jnp.argmax(pair_probs.reshape(pair_probs.shape[0], -1), axis=-1)
     hard_endpoints = jnp.stack([flat_idx // num_shells, flat_idx % num_shells], axis=-1)
 
-    def _body(curr_state, _idx):
+    def _do_step(curr_state):
         next_s, _ = _apply_precomputed_outward_tracts_jax(
             params,
             curr_state,
@@ -205,8 +212,15 @@ def learnable_tract_loop_step_jax(
         ns_f32 = next_s.astype(jnp.float32)
         cur_rms = jnp.sqrt(jnp.mean(jnp.square(ns_f32), axis=(1, 2), keepdims=True) + 1e-8)
         scale = jnp.minimum(1.0, (1.5 * target_rms) / cur_rms)
-        next_s = (ns_f32 * scale).astype(st_dtype)
-        return next_s, hard_endpoints
+        return (ns_f32 * scale).astype(st_dtype)
 
-    final_state, endpoints_hist = jax.lax.scan(_body, state, jnp.arange(c, dtype=jnp.int32))
+    if is_dynamic:
+        def _body(curr_state, idx):
+            next_s = jax.lax.cond(idx < c_dyn, _do_step, lambda s: s, curr_state)
+            return next_s, hard_endpoints
+    else:
+        def _body(curr_state, _idx):
+            return _do_step(curr_state), hard_endpoints
+
+    final_state, endpoints_hist = jax.lax.scan(_body, state, jnp.arange(c_static, dtype=jnp.int32))
     return final_state, {"endpoints_per_cycle": endpoints_hist}
