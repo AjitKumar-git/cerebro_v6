@@ -127,10 +127,11 @@ def test_trimodal_pretrain_grads_and_text_causality():
         )
         sl = logits[:, :-1, :].astype(jnp.float32)
         ce = -jnp.mean(jnp.take_along_axis(jax.nn.log_softmax(sl, axis=-1), toks[:, 1:, None], axis=-1))
-        return ce + 0.03 * aux["dc_ratio_loss"], aux
+        return ce + 0.03 * aux["dc_ratio_loss"] + 0.1 * aux["jepa_loss"], aux
 
     (lv, aux), grads = jax.value_and_grad(_loss, has_aux=True)(params)
     assert jnp.isfinite(lv)
+    assert float(aux["jepa_loss"]) > 0.0
     assert float(aux["vis_compression_ratio"]) >= 1.0
     assert float(aux["aud_compression_ratio"]) >= 1.0
     for k in (
@@ -140,6 +141,9 @@ def test_trimodal_pretrain_grads_and_text_causality():
         "sensory.embedding.weight",
         "vis_dc.down_proj.weight",
         "aud_dc.down_proj.weight",
+        "jepa.pred_proj1.weight",
+        "jepa.pred_proj2.weight",
+        "jepa.mask_token",
     ):
         gn = float(jnp.linalg.norm(grads[k]))
         assert np.isfinite(gn) and gn > 0.0, f"Expected live non-zero grad for {k}, got {gn}"

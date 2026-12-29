@@ -294,6 +294,7 @@ def main() -> None:
     parser.add_argument("--image-size", type=int, default=256, help="Static RGB image resolution [3, H, W] for trimodal vision batches")
     parser.add_argument("--audio-samples", type=int, default=40960, help="Static 16 kHz mono PCM waveform length for trimodal audio batches")
     parser.add_argument("--allow-synthetic-mm", action=argparse.BooleanOptionalAction, default=False, help="Allow synthetic image/audio fallback tensors when offline or HF vision/audio streams are unavailable")
+    parser.add_argument("--jepa-weight", type=float, default=0.10, help="Hybrid JEPA masked latent prediction loss weight on vis_dc/aud_dc chunks (0.0 disables)")
     parser.add_argument("--engram-target-frac", type=float, default=0.10)
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--save-every", type=int, default=500)
@@ -442,8 +443,9 @@ def main() -> None:
         )
 
     def _compile_step(active_specs: Tuple[EngramShardSpec, ...], c: int, p_len: int, has_img: bool, has_aud: bool):
-        def _loss_fn(p, bufs, x, img, aud):
+        def _loss_fn(p, bufs, x, img, aud, step_scalar):
             p_fwd = _cast_for_compute(p)
+            jepa_k = jax.random.fold_in(jax.random.PRNGKey(6004), step_scalar.astype(jnp.int32))
             logits, aux = v6_full_forward_jax(
                 p_fwd,
                 bufs,
@@ -456,6 +458,7 @@ def main() -> None:
                 engram_specs=active_specs,
                 engram_shell_target_frac=args.engram_target_frac,
                 engram_fast_dc_hash=use_fast_dc_hash,
+                jepa_key=jepa_k,
                 is_training=True,
             )
             sl = logits[:, :-1, :].astype(jnp.float32)
@@ -466,6 +469,7 @@ def main() -> None:
             )
             emb_norms = jnp.linalg.norm(p["sensory.embedding.weight"].astype(jnp.float32), axis=-1)
             emb_norm_pen = jnp.mean(jnp.square(jnp.maximum(emb_norms - 3.0, 0.0)))
+            jepa_v = aux["jepa_loss"]
             total = (
                 ce
                 + args.z_loss_weight * zl
@@ -473,39 +477,42 @@ def main() -> None:
                 + 0.01 * aux["energy_loss"]
                 + 0.05 * aux["engram_shell_sparsity_loss"]
                 + args.scmer_lambda * reg
+                + args.jepa_weight * jepa_v
                 + 1e-3 * emb_norm_pen
             )
-            return total, (reg, aux["observed_compression_ratio"], aux["engram_last_idx"], aux["engram_shell_gates"])
+            return total, (reg, aux["observed_compression_ratio"], jepa_v, aux["engram_last_idx"], aux["engram_shell_gates"])
 
         @functools.partial(jax.pmap, axis_name="dp", donate_argnums=(0, 2, 3))
         def _step_fn(p, bufs, ms, vs, x_batch, img_batch, aud_batch, step_arr, lr_arr):
             if args.grad_accum <= 1:
-                (loss_v, (reg_v, dc_v, last_idx, sgates)), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
-                    p, bufs, x_batch, img_batch, aud_batch
+                (loss_v, (reg_v, dc_v, jepa_v, last_idx, sgates)), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
+                    p, bufs, x_batch, img_batch, aud_batch, step_arr
                 )
             else:
                 def _accum_body(carry, xb_tup):
                     xb, ib, ab = xb_tup
-                    g_acc, l_acc, r_acc, d_acc, _ = carry
-                    (lv, (rv, dv, lidx, sg)), g = jax.value_and_grad(_loss_fn, has_aux=True)(p, bufs, xb, ib, ab)
+                    g_acc, l_acc, r_acc, d_acc, j_acc, _ = carry
+                    (lv, (rv, dv, jv, lidx, sg)), g = jax.value_and_grad(_loss_fn, has_aux=True)(
+                        p, bufs, xb, ib, ab, step_arr
+                    )
                     g_acc = jax.tree_util.tree_map(lambda a, b: a + b, g_acc, g)
-                    return (g_acc, l_acc + lv, r_acc + rv, d_acc + dv, lidx), sg
+                    return (g_acc, l_acc + lv, r_acc + rv, d_acc + dv, j_acc + jv, lidx), sg
 
                 init_g = jax.tree_util.tree_map(jnp.zeros_like, p)
                 init_lidx = jnp.zeros((x_batch.shape[1], x_batch.shape[2]), dtype=jnp.int32)
-                (g_sum, l_sum, r_sum, d_sum, last_idx), sg_hist = jax.lax.scan(
+                (g_sum, l_sum, r_sum, d_sum, j_sum, last_idx), sg_hist = jax.lax.scan(
                     _accum_body,
-                    (init_g, jnp.float32(0.0), jnp.float32(0.0), jnp.float32(0.0), init_lidx),
+                    (init_g, jnp.float32(0.0), jnp.float32(0.0), jnp.float32(0.0), jnp.float32(0.0), init_lidx),
                     (x_batch, img_batch, aud_batch),
                 )
                 inv = jnp.float32(1.0 / args.grad_accum)
                 grads = jax.tree_util.tree_map(lambda g: g * inv, g_sum)
-                loss_v, reg_v, dc_v = l_sum * inv, r_sum * inv, d_sum * inv
+                loss_v, reg_v, dc_v, jepa_v = l_sum * inv, r_sum * inv, d_sum * inv, j_sum * inv
                 sgates = sg_hist[-1]
             p_n, m_n, v_n, gn, clipped = _pmap_adamw_update(
                 p, ms, vs, grads, step_arr, lr_arr, args.weight_decay, args.clip_norm
             )
-            return p_n, m_n, v_n, jax.lax.pmean(loss_v, "dp"), jax.lax.pmean(reg_v, "dp"), jax.lax.pmean(dc_v, "dp"), last_idx, sgates, gn, clipped
+            return p_n, m_n, v_n, jax.lax.pmean(loss_v, "dp"), jax.lax.pmean(reg_v, "dp"), jax.lax.pmean(dc_v, "dp"), jax.lax.pmean(jepa_v, "dp"), last_idx, sgates, gn, clipped
 
         return _step_fn
 
@@ -631,7 +638,7 @@ def main() -> None:
         step_rep = jnp.full((n_dev,), step_i, dtype=jnp.int32)
         lr_rep = jnp.full((n_dev,), lr_now, dtype=jnp.float32)
 
-        rep_params, rep_m, rep_v, lv, reg_v, dc_v, last_idx, sgates, gn, clipped = cache[ck](
+        rep_params, rep_m, rep_v, lv, reg_v, dc_v, jepa_v, last_idx, sgates, gn, clipped = cache[ck](
             rep_params, rep_buffers, rep_m, rep_v, jnp.asarray(batch), img_b, aud_b, step_rep, lr_rep
         )
         need_log = (step_i == start_step + 1 or step_i % args.log_every == 0 or step_i == total_steps)
@@ -649,6 +656,7 @@ def main() -> None:
 
         if need_log:
             last_reg = float(reg_v[0])
+            last_jepa = float(jepa_v[0])
             gn_f = float(gn[0])
             was_clipped = bool(clipped[0])
             logger.record_step(clipped=was_clipped)
@@ -664,7 +672,7 @@ def main() -> None:
                     scmer=last_reg,
                     engram_shards=len(specs),
                     engram_util=util,
-                    extra={"P": p_len, "M": mod_name, "EG": sg_vals},
+                    extra={"P": p_len, "M": mod_name, "JEPA": round(last_jepa, 3), "EG": sg_vals},
                 ),
                 flush=True,
             )

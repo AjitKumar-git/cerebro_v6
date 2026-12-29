@@ -527,6 +527,8 @@ def init_params_v6(key: jax.random.PRNGKey, config: ModelConfigV6) -> Tuple[Dict
         if getattr(config, "enable_multimodal", False):
             params.update(init_hnet_dc_params(jax.random.fold_in(key, 6002), s_dim, prefix="vis_dc"))
             params.update(init_hnet_dc_params(jax.random.fold_in(key, 6003), s_dim, prefix="aud_dc"))
+            from .jepa_loss import init_jepa_predictor_params
+            params.update(init_jepa_predictor_params(jax.random.fold_in(key, 6004), s_dim))
 
     # 9. CerebroSpheroid V6 Pillar: Elastic Latent Recurrence (Loop-Budget Conditioning)
     if getattr(config, "use_loop_conditioning", False):
@@ -675,6 +677,7 @@ def v6_full_forward_jax(
     engram_specs: Optional[Any] = None,
     engram_shell_target_frac: float = 0.10,
     engram_fast_dc_hash: bool = False,
+    jepa_key: Optional[jax.Array] = None,
 ) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray]]:
     """Native end-to-end CerebroSpheroid V6 forward pass uniting all pillars:
 
@@ -727,10 +730,15 @@ def v6_full_forward_jax(
     vis_obs_ratio = jnp.array(1.0, dtype=jnp.float32)
     aud_dc_ratio_loss = jnp.array(0.0, dtype=jnp.float32)
     aud_obs_ratio = jnp.array(1.0, dtype=jnp.float32)
+    jepa_loss = jnp.array(0.0, dtype=jnp.float32)
+    _use_jepa = is_training and ("jepa.pred_proj1.weight" in params)
+    _jepa_base_key = jepa_key if jepa_key is not None else jax.random.PRNGKey(6004)
     _dc_max_patch = int(getattr(config, "dc_max_patch_len", 16))
     _dc_target_r = float(getattr(config, "dc_target_ratio", 4.0))
     _dc_thresh = float(getattr(config, "dc_boundary_threshold", 0.5))
     if getattr(config, "enable_multimodal", False) and ("perceptual.linear.weight" in params):
+        if _use_jepa:
+            from .jepa_loss import compute_jepa_latent_loss_jax
         if images is not None and "image_stem.conv.weight" in params:
             vis_toks = project_perceptual(params, encode_image_stem(params, images, patch_size=int(getattr(config, "image_patch_size", 16))))
             if use_dc and ("vis_dc.down_proj.weight" in params) and vis_toks.shape[1] > 1:
@@ -746,6 +754,10 @@ def v6_full_forward_jax(
                 vis_obs_ratio = vis_dc_aux["observed_compression_ratio"]
             else:
                 vis_mask = jnp.ones((bsz, vis_toks.shape[1]), dtype=jnp.float32)
+            if _use_jepa:
+                jepa_loss = jepa_loss + compute_jepa_latent_loss_jax(
+                    params, vis_toks, jax.random.fold_in(_jepa_base_key, 1), valid_mask=vis_mask
+                )
             prefix_parts.append(vis_toks)
             prefix_masks.append(vis_mask)
         if audio is not None and "audio_stem.conv.weight" in params:
@@ -763,6 +775,10 @@ def v6_full_forward_jax(
                 aud_obs_ratio = aud_dc_aux["observed_compression_ratio"]
             else:
                 aud_mask = jnp.ones((bsz, aud_toks.shape[1]), dtype=jnp.float32)
+            if _use_jepa:
+                jepa_loss = jepa_loss + compute_jepa_latent_loss_jax(
+                    params, aud_toks, jax.random.fold_in(_jepa_base_key, 2), valid_mask=aud_mask
+                )
             prefix_parts.append(aud_toks)
             prefix_masks.append(aud_mask)
         if video is not None and "image_stem.conv.weight" in params:
@@ -942,6 +958,7 @@ def v6_full_forward_jax(
         "vis_compression_ratio": vis_obs_ratio,
         "aud_dc_ratio_loss": aud_dc_ratio_loss,
         "aud_compression_ratio": aud_obs_ratio,
+        "jepa_loss": jepa_loss,
         "ponder_cost": ponder_cost,
         "energy_loss": energy_loss,
         "engram_shell_sparsity_loss": _eg_sparsity_loss,
