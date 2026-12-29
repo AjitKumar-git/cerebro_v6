@@ -276,14 +276,28 @@ def _pmap_adamw_update(
     grads = jax.tree_util.tree_map(lambda g: jnp.where(finite, g * scale, jnp.zeros_like(g)), grads)
 
     b1, b2, eps = 0.9, 0.95, 1e-8
-    m_new = jax.tree_util.tree_map(lambda a, b: jnp.where(finite, b1 * a + (1.0 - b1) * b, a), m, grads)
-    v_new = jax.tree_util.tree_map(lambda a, b: jnp.where(finite, b2 * a + (1.0 - b2) * b * b, a), v, grads)
     bc1 = 1.0 - jnp.power(b1, step.astype(jnp.float32))
     bc2 = 1.0 - jnp.power(b2, step.astype(jnp.float32))
 
+    def _upd_m(a, b):
+        af = a.astype(jnp.float32)
+        bf = b.astype(jnp.float32)
+        return jnp.where(finite, b1 * af + (1.0 - b1) * bf, af).astype(a.dtype)
+
+    def _upd_v(a, b):
+        af = a.astype(jnp.float32)
+        bf = b.astype(jnp.float32)
+        return jnp.where(finite, b2 * af + (1.0 - b2) * bf * bf, af).astype(a.dtype)
+
+    m_new = jax.tree_util.tree_map(_upd_m, m, grads)
+    v_new = jax.tree_util.tree_map(_upd_v, v, grads)
+
     def _upd(w, a, b):
-        upd = (a / bc1) / (jnp.sqrt(b / bc2) + eps) + (weight_decay * w if w.ndim >= 2 else 0.0)
-        return jnp.where(finite, w - lr * upd, w)
+        af = a.astype(jnp.float32)
+        bf = b.astype(jnp.float32)
+        wf = w.astype(jnp.float32)
+        upd = (af / bc1) / (jnp.sqrt(bf / bc2) + eps) + (weight_decay * wf if w.ndim >= 2 else 0.0)
+        return jnp.where(finite, wf - lr * upd, wf).astype(w.dtype)
 
     p_new = jax.tree_util.tree_map(_upd, params, m_new, v_new)
     return p_new, m_new, v_new, gn, clipped
@@ -315,6 +329,7 @@ def main() -> None:
     parser.add_argument("--xla-cache-dir", type=str, default="./checkpoints/xla_cache", help="Persistent JAX XLA compilation cache dir (zero recompile after restarts)")
     parser.add_argument("--matmul-precision", type=str, default="auto", choices=["auto", "default", "bfloat16", "high", "highest"], help="XLA matmul precision (auto picks bfloat16 on TPU/Ampere+, default on T4/older GPUs)")
     parser.add_argument("--compute-dtype", type=str, default="auto", choices=["auto", "bfloat16", "float32"], help="Forward/backward activation & 2D+ weight dtype (auto picks bfloat16 on TPU/Ampere+, float32 on T4/older GPUs)")
+    parser.add_argument("--opt-dtype", type=str, default="auto", choices=["auto", "bfloat16", "float32"], help="AdamW m/v storage dtype for 2D+ matrices incl. Engram tables (auto picks bfloat16 on TPU/Ampere+ to halve optimizer HBM & boost tok/s; FP32 master weights always kept)")
     parser.add_argument("--util-every", type=int, default=0, help="Host-sync interval for Engram utilization tracking (0 = match log-every, eliminates per-step stalls)")
     parser.add_argument("--prefix-choices", type=str, default="0,16,64")
     parser.add_argument("--trimodal", action=argparse.BooleanOptionalAction, default=True, help="Enable trimodal (text + image + audio) pretraining blend so image_stem, audio_stem, and perceptual.* train from Step 0")
@@ -349,6 +364,8 @@ def main() -> None:
     )
     if args.compute_dtype == "auto":
         args.compute_dtype = "bfloat16" if _has_bf16_tc else "float32"
+    if args.opt_dtype == "auto":
+        args.opt_dtype = "bfloat16" if _has_bf16_tc else "float32"
     if args.matmul_precision == "auto":
         args.matmul_precision = "bfloat16" if _has_bf16_tc else "default"
     if args.matmul_precision and args.matmul_precision != "default":
@@ -449,8 +466,15 @@ def main() -> None:
     core_m = sum(int(jnp.prod(jnp.array(v.shape))) for k, v in params.items() if not k.startswith("gengram.")) / 1e6
     print(f"[model] core={core_m:.1f}M | D={cfg.surface_dim} K={cfg.num_shells} swiglu={cfg.shell_swiglu_mult}x C={cfg.loop_budget_choices} | engram_hash={engram_hash_mode}", flush=True)
 
-    m = jax.tree_util.tree_map(jnp.zeros_like, params)
-    v = jax.tree_util.tree_map(jnp.zeros_like, params)
+    opt_2d_dtype = jnp.bfloat16 if args.opt_dtype == "bfloat16" else jnp.float32
+
+    def _init_opt_buf(w: jnp.ndarray) -> jnp.ndarray:
+        dt = opt_2d_dtype if (w.ndim >= 2 and jnp.issubdtype(w.dtype, jnp.floating)) else w.dtype
+        return jnp.zeros(w.shape, dtype=dt)
+
+    m = jax.tree_util.tree_map(_init_opt_buf, params)
+    v = jax.tree_util.tree_map(_init_opt_buf, params)
+    print(f"[opt] master=float32 | moments(2D+)={args.opt_dtype} | compute={args.compute_dtype}", flush=True)
     rep_params = _replicate(params, n_dev)
     rep_buffers = _replicate(buffers, n_dev)
     rep_m = _replicate(m, n_dev)
@@ -728,22 +752,28 @@ def main() -> None:
             )
 
         if grow and len(specs) < args.max_shards:
+            import gc
             rk, gk = jax.random.split(rk)
-            hp = _unreplicate(rep_params)
-            hm = _unreplicate(rep_m)
-            hv = _unreplicate(rep_v)
+            # Pull to host and drop old device executables + trees BEFORE allocating expanded shard buffers
+            hp = jax.tree_util.tree_map(lambda x: np.asarray(x[0]), rep_params)
+            hm = jax.tree_util.tree_map(lambda x: np.asarray(x[0]), rep_m)
+            hv = jax.tree_util.tree_map(lambda x: np.asarray(x[0]), rep_v)
+            del rep_params, rep_m, rep_v
+            cache.clear()
+            jax.clear_caches()
+            gc.collect()
             hp, specs = append_growable_engram_shard(hp, specs, gk, gate_init=-4.0)
             for k in hp:
                 if k not in hm:
-                    hm[k] = jnp.zeros_like(hp[k])
-                    hv[k] = jnp.zeros_like(hp[k])
+                    hm[k] = _init_opt_buf(hp[k])
+                    hv[k] = _init_opt_buf(hp[k])
             rep_params = _replicate(hp, n_dev)
             rep_m = _replicate(hm, n_dev)
             rep_v = _replicate(hv, n_dev)
+            del hp, hm, hv
             visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_)
             util = 0.0
             grow = False
-            cache.clear()
             print(f"  + Grew Engram -> Shard {len(specs)-1} ({specs[-1].num_rows} rows) | zero remapping", flush=True)
 
     _backup(total_steps, last_loss, push=True, wait=True)
