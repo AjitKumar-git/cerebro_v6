@@ -863,6 +863,10 @@ def v6_full_forward_jax(
         use_remat=_auto_remat,
         total_cycles_override=eff_budget,
     )
+    # Prevent exponential ~1.9x^C RMS blowup across C=1..8 before tract recirculation & readout
+    _init_rms = jnp.sqrt(jnp.mean(jnp.square(init_state.astype(jnp.float32)), axis=(1, 2), keepdims=True) + 1e-8)
+    _core_rms = jnp.sqrt(jnp.mean(jnp.square(core_state.astype(jnp.float32)), axis=(1, 2), keepdims=True) + 1e-8)
+    core_state = (core_state.astype(jnp.float32) * jnp.minimum(1.0, (1.5 * _init_rms) / _core_rms)).astype(st_dtype)
     # Learnable strictly outward-only axonal tract loop recirculation (zero 0->K-1 wraparound)
     if bool(getattr(config, "use_learnable_tracts", False)) and ("tract.src_logits" in params):
         from .learnable_tracts import learnable_tract_loop_step_jax
