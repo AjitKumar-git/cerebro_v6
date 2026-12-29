@@ -245,14 +245,26 @@ def decode_audio_to_1d(
     target_samples: int = 40960,
     target_sr: int = 16000,
 ) -> Optional[np.ndarray]:
-    """Convert an HF audio dict (`{'array': ..., 'sampling_rate': ...}`) or 1D array to `[target_samples]` float32."""
+    """Convert a datasets AudioDecoder, HF audio dict (`array`/`bytes`), or 1D/2D array to `[target_samples]` float32."""
     if audio_obj is None:
         return None
     try:
         sr = target_sr
-        if isinstance(audio_obj, dict) and "array" in audio_obj:
+        if hasattr(audio_obj, "get_all_samples"):
+            samples = audio_obj.get_all_samples()
+            data = getattr(samples, "data", samples)
+            if hasattr(data, "detach"):
+                data = data.detach().cpu().numpy()
+            arr = np.asarray(data, dtype=np.float32)
+            sr = int(getattr(samples, "sample_rate", target_sr) or target_sr)
+        elif isinstance(audio_obj, dict) and "array" in audio_obj and audio_obj["array"] is not None:
             arr = np.asarray(audio_obj["array"], dtype=np.float32)
             sr = int(audio_obj.get("sampling_rate", target_sr) or target_sr)
+        elif isinstance(audio_obj, dict) and audio_obj.get("bytes"):
+            import io
+            import soundfile as sf
+            arr, sr_in = sf.read(io.BytesIO(audio_obj["bytes"]), dtype="float32", always_2d=False)
+            sr = int(sr_in or target_sr)
         else:
             arr = np.asarray(audio_obj, dtype=np.float32)
         if arr.ndim == 2:
@@ -281,7 +293,20 @@ def extract_caption_text(row: Dict[str, Any]) -> str:
     for key in ("text", "caption", "sentence", "transcript", "ground_truth", "content", "code"):
         val = row.get(key)
         if isinstance(val, str) and val.strip():
-            return val
+            # Unwrap synthdog-en JSON OCR wrapper: {"gt_parse": {"text_sequence": "..."}}
+            if key == "ground_truth" and val.lstrip().startswith("{"):
+                try:
+                    parsed = json.loads(val)
+                    seq = (parsed.get("gt_parse") or {}).get("text_sequence")
+                    if isinstance(seq, str) and seq.strip():
+                        return seq.strip()
+                except Exception:
+                    pass
+            # Normalize ALL-CAPS unpunctuated ASR transcripts (e.g. LibriSpeech) to sentence case
+            text_out = val.strip()
+            if len(text_out) >= 12 and text_out.isupper() and not any(c in text_out for c in ".!?;:"):
+                text_out = text_out.capitalize()
+            return text_out
         if isinstance(val, list) and val and isinstance(val[0], str):
             return " ".join(s for s in val if s).strip()
     convs = row.get("conversations")

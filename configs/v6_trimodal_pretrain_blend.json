@@ -185,18 +185,18 @@
       "name": "stage_4_anneal",
       "progress_start": 0.85,
       "progress_end": 1.0,
-      "modality_targets": { "text": 0.48, "vision": 0.28, "audio": 0.24 },
+      "modality_targets": { "text": 0.60, "vision": 0.25, "audio": 0.15 },
       "source_weights": {
-        "deepweb": 0.17,
-        "deepcode": 0.10,
-        "deepmath": 0.12,
-        "deepsynth": 0.09,
+        "deepweb": 0.23,
+        "deepcode": 0.13,
+        "deepmath": 0.14,
+        "deepsynth": 0.10,
         "pixmo_cap": 0.08,
         "llava_lcs_558k": 0.04,
-        "sharegpt4v_recap": 0.08,
-        "synthdog_ocr": 0.08,
-        "librispeech_960h": 0.13,
-        "clotho_wavcaps": 0.11
+        "sharegpt4v_recap": 0.07,
+        "synthdog_ocr": 0.06,
+        "librispeech_960h": 0.08,
+        "clotho_wavcaps": 0.07
       }
     }
   ]
