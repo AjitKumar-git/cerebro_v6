@@ -321,6 +321,7 @@ def main() -> None:
     parser.add_argument("--scmer-lambda", type=float, default=0.25)
     parser.add_argument("--scmer-margin", type=float, default=0.12)
     parser.add_argument("--clip-norm", type=float, default=1.0)
+    parser.add_argument("--engram", action=argparse.BooleanOptionalAction, default=True, help="Enable Growable Engram lookup shards (pass --no-engram for tiny core-only Phase 1 pretraining; attach later anytime)")
     parser.add_argument("--max-shards", type=int, default=6)
     parser.add_argument("--min-shards", type=int, default=1, help="Ensure at least this many Engram shards are attached on startup/resume (zero remapping of existing shards)")
     parser.add_argument("--engram-init-rows", type=int, default=65521, help="Initial Growable Engram Shard 0 rows (default: 65521 on TPU to reduce growth events)")
@@ -396,11 +397,13 @@ def main() -> None:
 
     k_m, k_e, rk = jax.random.split(jax.random.PRNGKey(2026), 3)
     params, buffers = init_params_v6(k_m, cfg)
-    ep, s0 = init_growable_engram_shard(
-        k_e, shard_id=0, head_dim=cfg.surface_dim, num_rows=args.engram_init_rows, gate_init=-2.0
-    )
-    params.update(ep)
-    specs: List[EngramShardSpec] = [s0]
+    specs: List[EngramShardSpec] = []
+    if args.engram:
+        ep, s0 = init_growable_engram_shard(
+            k_e, shard_id=0, head_dim=cfg.surface_dim, num_rows=args.engram_init_rows, gate_init=-2.0
+        )
+        params.update(ep)
+        specs = [s0]
     start_step = 0
     resumed_hash_mode: str | None = None
 
@@ -414,7 +417,7 @@ def main() -> None:
             rt = dict(resumed.tensors)
             si, di = rt.pop("core.src_indices", None), rt.pop("core.dst_indices", None)
             for k, v in rt.items():
-                if (k in params and params[k].shape == v.shape) or k.startswith("gengram."):
+                if (k in params and params[k].shape == v.shape) or (args.engram and k.startswith("gengram.")):
                     params[k] = jnp.asarray(v)
             if si is not None and di is not None:
                 si_np = np.asarray(si, dtype=np.int32)
@@ -435,23 +438,30 @@ def main() -> None:
                         f"expected 0..{cfg.num_shells - 1}); keeping clean init buffers.",
                         flush=True,
                     )
-            specs = []
-            sid = 0
-            while f"gengram.s{sid}.table" in params:
-                tbl = params[f"gengram.s{sid}.table"]
-                specs.append(
-                    EngramShardSpec(
-                        shard_id=sid,
-                        num_rows=int(tbl.shape[0]),
-                        head_dim=int(tbl.shape[1]),
-                        hash_seed=int(GROWABLE_SHARD_SEEDS[sid % len(GROWABLE_SHARD_SEEDS)]),
+            if args.engram:
+                loaded_specs: List[EngramShardSpec] = []
+                sid = 0
+                while f"gengram.s{sid}.table" in params:
+                    tbl = params[f"gengram.s{sid}.table"]
+                    loaded_specs.append(
+                        EngramShardSpec(
+                            shard_id=sid,
+                            num_rows=int(tbl.shape[0]),
+                            head_dim=int(tbl.shape[1]),
+                            hash_seed=int(GROWABLE_SHARD_SEEDS[sid % len(GROWABLE_SHARD_SEEDS)]),
+                        )
                     )
-                )
-                sid += 1
+                    sid += 1
+                if loaded_specs:
+                    specs = loaded_specs
+                else:
+                    print("[engram] Core-only checkpoint detected; attached fresh Shard 0 (zero core disruption).", flush=True)
+            else:
+                specs = []
             start_step = int(resumed.step)
             print(f"[resume] Loaded {args.model_name} at step {start_step:,} (loss={resumed.loss:.4f}, shards={len(specs)})", flush=True)
 
-    while len(specs) < min(args.min_shards, args.max_shards):
+    while args.engram and len(specs) < min(args.min_shards, args.max_shards):
         rk, gk = jax.random.split(rk)
         params, specs = append_growable_engram_shard(params, specs, gk, gate_init=-4.0)
         ns = specs[-1]
@@ -464,7 +474,7 @@ def main() -> None:
     use_fast_dc_hash = (engram_hash_mode == "dc_poly")
 
     core_m = sum(int(jnp.prod(jnp.array(v.shape))) for k, v in params.items() if not k.startswith("gengram.")) / 1e6
-    print(f"[model] core={core_m:.1f}M | D={cfg.surface_dim} K={cfg.num_shells} swiglu={cfg.shell_swiglu_mult}x C={cfg.loop_budget_choices} | engram_hash={engram_hash_mode}", flush=True)
+    print(f"[model] core={core_m:.1f}M | D={cfg.surface_dim} K={cfg.num_shells} swiglu={cfg.shell_swiglu_mult}x C={cfg.loop_budget_choices} | engram={'ON (' + str(len(specs)) + 's, ' + engram_hash_mode + ')' if args.engram else 'OFF (core-only)'}", flush=True)
 
     opt_2d_dtype = jnp.bfloat16 if args.opt_dtype == "bfloat16" else jnp.float32
 
@@ -657,7 +667,7 @@ def main() -> None:
         ),
         maxsize=12,
     )
-    visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_)
+    visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_) if specs else np.zeros((1,), dtype=np.bool_)
     logger = V5LogTracker(
         total_steps, args.target_tokens, tok_per_step, start_step, args.scmer_lambda, args.scmer_margin
     )
@@ -713,7 +723,7 @@ def main() -> None:
         need_util = (step_i % util_every == 0 or need_log)
 
         # Defer host-device sync to log/util/save boundaries so XLA pipelines asynchronously.
-        if need_util:
+        if need_util and specs:
             visited[np.asarray(last_idx).reshape(-1)] = True
             util = float(visited.mean())
             grow = util >= args.grow_threshold
@@ -751,7 +761,7 @@ def main() -> None:
                 push=(args.cloud_sync_every > 0 and step_i % args.cloud_sync_every == 0),
             )
 
-        if grow and len(specs) < args.max_shards:
+        if args.engram and grow and len(specs) < args.max_shards:
             import gc
             rk, gk = jax.random.split(rk)
             # Pull to host and drop old device executables + trees BEFORE allocating expanded shard buffers
@@ -771,7 +781,7 @@ def main() -> None:
             rep_m = _replicate(hm, n_dev)
             rep_v = _replicate(hv, n_dev)
             del hp, hm, hv
-            visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_)
+            visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_) if specs else np.zeros((1,), dtype=np.bool_)
             util = 0.0
             grow = False
             print(f"  + Grew Engram -> Shard {len(specs)-1} ({specs[-1].num_rows} rows) | zero remapping", flush=True)
