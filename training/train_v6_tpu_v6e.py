@@ -634,8 +634,10 @@ def main() -> None:
 
         if "tpu" in dev_kind:
             cands = (8, 16, 32, 64, 128)
+        elif ("t4" in dev_kind or "p100" in dev_kind) and args.seq_len >= 1024:
+            cands = (1, 2)
         elif "t4" in dev_kind or "p100" in dev_kind:
-            cands = (2, 4, 8, 16)
+            cands = (2, 4, 8)
         else:
             cands = (1, 2, 4, 8, 16)
         tune_res = auto_tune_batch_size(_bench_bs, candidates=cands, fallback_batch=args.batch_per_chip)
