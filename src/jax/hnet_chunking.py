@@ -63,14 +63,16 @@ def init_hnet_dc_params(
 
 def _enforce_max_patch_len(
     b_hard: jnp.ndarray,
-    max_patch_len: int,
+    max_patch_len: Optional[int],
 ) -> jnp.ndarray:
     """Force a chunk boundary whenever run length reaches `max_patch_len`.
 
-    Uses a parallel O(log L) `lax.associative_scan` segmented counter so XLA
-    avoids launching a serial O(L) dependent loop on TPU/GPU.
+    When `max_patch_len` is `None` or `<= 0`, chunking is unclamped (matches
+    original H-Net, allowing organic compression up to ~8x+ without forced splits).
     """
-    if max_patch_len <= 1:
+    if max_patch_len is None or int(max_patch_len) <= 0:
+        return b_hard
+    if int(max_patch_len) == 1:
         return jnp.ones_like(b_hard)
 
     # b_hard: [B, L] in {0, 1}
@@ -94,7 +96,7 @@ def compute_boundary_probs_jax(
     params: Dict[str, jnp.ndarray],
     x: jnp.ndarray,
     valid_mask: Optional[jnp.ndarray] = None,
-    max_patch_len: int = 16,
+    max_patch_len: Optional[int] = 0,
     threshold: float = 0.5,
     prefix: str = "dc",
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
@@ -160,7 +162,7 @@ def compute_boundary_probs_jax(
 def compute_dc_ratio_loss(
     boundary_probs: jnp.ndarray,
     boundary_hard: jnp.ndarray,
-    target_ratio: float = 4.0,
+    target_ratio: float = 8.0,
     valid_mask: Optional[jnp.ndarray] = None,
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """H-Net load-balancing ratio loss encouraging target compression ratio `N`."""
@@ -192,8 +194,8 @@ def encode_bytes_to_chunks_jax(
     byte_emb: jnp.ndarray,
     valid_mask: Optional[jnp.ndarray] = None,
     max_chunks: Optional[int] = None,
-    max_patch_len: int = 16,
-    target_ratio: float = 4.0,
+    max_patch_len: Optional[int] = 0,
+    target_ratio: float = 8.0,
     threshold: float = 0.5,
     prefix: str = "dc",
 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, Dict[str, jnp.ndarray]]:

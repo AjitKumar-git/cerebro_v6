@@ -711,8 +711,8 @@ def v6_full_forward_jax(
             byte_emb,
             valid_mask=valid_mask,
             max_chunks=max_chunks,
-            max_patch_len=int(getattr(config, "dc_max_patch_len", 16)),
-            target_ratio=float(getattr(config, "dc_target_ratio", 4.0)),
+            max_patch_len=int(getattr(config, "dc_max_patch_len", 0)),
+            target_ratio=float(getattr(config, "dc_target_ratio", 8.0)),
             threshold=float(getattr(config, "dc_boundary_threshold", 0.5)),
         )
         dc_ratio_loss = dc_aux["dc_ratio_loss"]
@@ -735,8 +735,8 @@ def v6_full_forward_jax(
     jepa_loss = jnp.array(0.0, dtype=jnp.float32)
     _use_jepa = is_training and ("jepa.pred_proj1.weight" in params)
     _jepa_base_key = jepa_key if jepa_key is not None else jax.random.PRNGKey(6004)
-    _dc_max_patch = int(getattr(config, "dc_max_patch_len", 16))
-    _dc_target_r = float(getattr(config, "dc_target_ratio", 4.0))
+    _dc_max_patch = int(getattr(config, "dc_max_patch_len", 0))
+    _dc_target_r = float(getattr(config, "dc_target_ratio", 8.0))
     _dc_thresh = float(getattr(config, "dc_boundary_threshold", 0.5))
     if getattr(config, "enable_multimodal", False) and ("perceptual.linear.weight" in params):
         if _use_jepa:

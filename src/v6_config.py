@@ -185,8 +185,8 @@ class ModelConfigV6:
     output_only_deliberation: bool = True      # Run multi-cycle deliberation on output / <think> tokens only
     # 2. H-Net Dynamic Byte Chunking (DC)
     use_hnet_dc: bool = True                   # End-to-end learned causal byte segmentation
-    dc_max_patch_len: int = 16                 # Max bytes per dynamic patch (TPU static bound)
-    dc_target_ratio: float = 4.0               # Target dynamic byte compression ratio (3x-6x)
+    dc_max_patch_len: int = 0                  # 0 = unclamped organic H-Net chunking (set >0 only to force hard split)
+    dc_target_ratio: float = 8.0               # Target dynamic byte compression ratio (~8x, H-Net parity)
     dc_ratio_loss_weight: float = 0.03         # Load-balancing ratio auxiliary loss weight
     dc_boundary_threshold: float = 0.5         # Hard chunk boundary threshold (STE)
     # 3. Elastic Latent Recurrence (Loop-Budget Conditioning & loop_draft)
