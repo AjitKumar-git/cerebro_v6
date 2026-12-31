@@ -1992,7 +1992,30 @@ if ($action === 'upload_chunk') {
                                 }
                             }
                             if ((8 + $hdr_len + $max_end) <= $part_size) {
-                                $is_valid_zip = true;
+                                $indices_ok = true;
+                                foreach (['core.src_indices', 'core.dst_indices'] as $ik) {
+                                    if (isset($st_hdr[$ik]) && is_array($st_hdr[$ik]) && ($st_hdr[$ik]['dtype'] ?? '') === 'I32' && isset($st_hdr[$ik]['data_offsets'][0], $st_hdr[$ik]['data_offsets'][1])) {
+                                        $o0 = intval($st_hdr[$ik]['data_offsets'][0]);
+                                        $o1 = intval($st_hdr[$ik]['data_offsets'][1]);
+                                        $ilen = $o1 - $o0;
+                                        if ($ilen > 0 && ($ilen % 4) === 0 && (8 + $hdr_len + $o1) <= $part_size) {
+                                            fseek($fh, 8 + $hdr_len + $o0);
+                                            $iraw = fread($fh, $ilen);
+                                            if (strlen($iraw) === $ilen) {
+                                                $ivals = unpack('V*', $iraw);
+                                                foreach ($ivals as $iv) {
+                                                    if ($iv < 0 || $iv > 1024) {
+                                                        $indices_ok = false;
+                                                        break 2;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if ($indices_ok) {
+                                    $is_valid_zip = true;
+                                }
                             }
                         }
                     }

@@ -344,6 +344,7 @@ def main() -> None:
     parser.add_argument("--allow-synthetic-mm", action=argparse.BooleanOptionalAction, default=False, help="Allow synthetic image/audio fallback tensors when offline or HF vision/audio streams are unavailable")
     parser.add_argument("--jepa-weight", type=float, default=0.10, help="Hybrid JEPA masked latent prediction loss weight on vis_dc/aud_dc chunks (0.0 disables)")
     parser.add_argument("--thinking-bptt-cycles", type=int, default=4, help="Truncated BPTT cycles in deliberation loop (0 = full BPTT; default 4 for stronger multi-loop gradients)")
+    parser.add_argument("--dc-max-chunks", type=int, default=0, help="Static H-Net DC chunk cap (0 = auto seq_len//2; e.g. 512 at seq_len=2048 doubles context with ~same HBM)")
     parser.add_argument("--engram-target-frac", type=float, default=0.10)
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--save-every", type=int, default=500)
@@ -480,7 +481,8 @@ def main() -> None:
     use_fast_dc_hash = (engram_hash_mode == "dc_poly")
 
     core_m = sum(int(jnp.prod(jnp.array(v.shape))) for k, v in params.items() if not k.startswith("gengram.")) / 1e6
-    print(f"[model] core={core_m:.1f}M | D={cfg.surface_dim} K={cfg.num_shells} swiglu={cfg.shell_swiglu_mult}x C={cfg.loop_budget_choices} | engram={'ON (' + str(len(specs)) + 's, ' + engram_hash_mode + ')' if args.engram else 'OFF (core-only)'}", flush=True)
+    dc_max_chunks = int(args.dc_max_chunks) if int(args.dc_max_chunks) > 0 else None
+    print(f"[model] core={core_m:.1f}M | D={cfg.surface_dim} K={cfg.num_shells} swiglu={cfg.shell_swiglu_mult}x C={cfg.loop_budget_choices} | dc_max_chunks={dc_max_chunks or (args.seq_len + 1) // 2} | engram={'ON (' + str(len(specs)) + 's, ' + engram_hash_mode + ')' if args.engram else 'OFF (core-only)'}", flush=True)
 
     opt_2d_dtype = jnp.bfloat16 if args.opt_dtype == "bfloat16" else jnp.float32
 
@@ -522,6 +524,7 @@ def main() -> None:
                 audio=(aud if has_aud else None),
                 loop_budget_dynamic=c_scalar,
                 prefix_len_dynamic=p_scalar,
+                max_chunks=dc_max_chunks,
                 engram_specs=active_specs,
                 engram_shell_target_frac=args.engram_target_frac,
                 engram_fast_dc_hash=use_fast_dc_hash,
@@ -626,6 +629,7 @@ def main() -> None:
                 lambda p, bufs, xb: jax.value_and_grad(
                     lambda pp, xx: v6_full_forward_jax(
                         _cast_for_compute(pp), bufs, xx, cfg, loop_budget=2,
+                        max_chunks=dc_max_chunks,
                         engram_specs=tuple(specs), engram_shell_target_frac=args.engram_target_frac,
                         engram_fast_dc_hash=use_fast_dc_hash, is_training=True,
                     )[0].mean(),
