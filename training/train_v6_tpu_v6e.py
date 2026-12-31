@@ -529,7 +529,10 @@ def main() -> None:
                 is_training=True,
             )
             sl = logits[:, :-1, :].astype(jnp.float32)
-            ce = -jnp.mean(jnp.take_along_axis(jax.nn.log_softmax(sl, axis=-1), x[:, 1:, None], axis=-1))
+            _tgt = x[:, 1:]
+            _valid = (_tgt != tok.pad_token_id).astype(jnp.float32)
+            _nll = -jnp.take_along_axis(jax.nn.log_softmax(sl, axis=-1), _tgt[:, :, None], axis=-1).squeeze(-1)
+            ce = jnp.sum(_nll * _valid) / jnp.maximum(jnp.sum(_valid), 1.0)
             zl = jnp.mean(jnp.square(jax.scipy.special.logsumexp(sl, axis=-1)))
             reg = scmer_loss(
                 p["sensory.embedding.weight"], all_idx, pair_i, pair_j, margin=args.scmer_margin, center=False
@@ -739,12 +742,16 @@ def main() -> None:
         if need_log or need_save:
             last_loss = float(lv[0])
 
+        _is_pad = (raw_batch == tok.pad_token_id)
+        _step_pad = int(np.sum(_is_pad))
+        _step_real = int(raw_batch.size) - _step_pad
+
         if need_log:
             last_reg = float(reg_v[0])
             last_jepa = float(jepa_v[0])
             gn_f = float(gn[0])
             was_clipped = bool(clipped[0])
-            logger.record_step(clipped=was_clipped)
+            logger.record_step(clipped=was_clipped, real_tokens=_step_real, pad_tokens=_step_pad)
             sg_vals = np.round(np.asarray(sgates[0]), 2).tolist()
             print(
                 logger.format_step(
@@ -761,6 +768,8 @@ def main() -> None:
                 ),
                 flush=True,
             )
+        else:
+            logger.record_step(clipped=False, real_tokens=_step_real, pad_tokens=_step_pad)
 
         if need_save:
             _backup(
