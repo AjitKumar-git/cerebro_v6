@@ -747,6 +747,7 @@ def v6_full_forward_jax(
                 vis_toks, vis_mask, _, _, _, vis_dc_aux = encode_bytes_to_chunks_jax(
                     params,
                     vis_toks.astype(c_emb.dtype),
+                    max_chunks=(min((vis_toks.shape[1] + 1) // 2, int(max_chunks)) if max_chunks is not None else None),
                     max_patch_len=_dc_max_patch,
                     target_ratio=_dc_target_r,
                     threshold=_dc_thresh,
@@ -768,6 +769,7 @@ def v6_full_forward_jax(
                 aud_toks, aud_mask, _, _, _, aud_dc_aux = encode_bytes_to_chunks_jax(
                     params,
                     aud_toks.astype(c_emb.dtype),
+                    max_chunks=(min((aud_toks.shape[1] + 1) // 2, int(max_chunks)) if max_chunks is not None else None),
                     max_patch_len=_dc_max_patch,
                     target_ratio=_dc_target_r,
                     threshold=_dc_thresh,
@@ -789,6 +791,7 @@ def v6_full_forward_jax(
                 vid_toks, vid_mask, _, _, _, vid_dc_aux = encode_bytes_to_chunks_jax(
                     params,
                     vid_toks.astype(c_emb.dtype),
+                    max_chunks=(min((vid_toks.shape[1] + 1) // 2, int(max_chunks)) if max_chunks is not None else None),
                     max_patch_len=_dc_max_patch,
                     target_ratio=_dc_target_r,
                     threshold=_dc_thresh,

@@ -697,12 +697,17 @@ def main() -> None:
     dummy_img_rep = jnp.zeros(dummy_img_shape, dtype=jnp.float32)
 
     last_ck = None
+    _data_wait_sum = 0.0
+    _data_wait_n = 0
     for step_i in range(start_step + 1, total_steps + 1):
         cur_step = step_i
         c = int(rng.choice(cfg.loop_budget_choices))
         p_len = int(rng.choice(prefix_choices))
 
+        _t_data0 = time.time()
         raw_batch, raw_img, raw_aud, mod_name = next(batch_iter)
+        _data_wait_sum += (time.time() - _t_data0) * 1000.0
+        _data_wait_n += 1
         has_img = raw_img is not None
         has_aud = raw_aud is not None
         ck = (len(specs), has_img, has_aud)
@@ -758,6 +763,9 @@ def main() -> None:
             was_clipped = bool(clipped[0])
             logger.record_step(clipped=was_clipped, real_tokens=_step_real, pad_tokens=_step_pad)
             sg_vals = np.round(np.asarray(sgates[0]), 2).tolist()
+            _data_ms = round(_data_wait_sum / max(1, _data_wait_n), 1)
+            _data_wait_sum = 0.0
+            _data_wait_n = 0
             print(
                 logger.format_step(
                     step=step_i,
@@ -769,7 +777,7 @@ def main() -> None:
                     scmer=last_reg,
                     engram_shards=len(specs),
                     engram_util=util,
-                    extra={"P": p_len, "M": mod_name, "JEPA": round(last_jepa, 3), "EG": sg_vals},
+                    extra={"P": p_len, "M": mod_name, "DataMS": _data_ms, "JEPA": round(last_jepa, 3), "EG": sg_vals},
                 ),
                 flush=True,
             )
