@@ -317,7 +317,7 @@ def main() -> None:
     parser.add_argument("--batch-per-chip", type=int, default=16)
     parser.add_argument("--auto-tune", action=argparse.BooleanOptionalAction, default=False, help="Benchmark candidate batch-per-chip sizes via cerebro_core.autotune.quick_tune and select peak tok/s")
     parser.add_argument("--grad-accum", type=int, default=1)
-    parser.add_argument("--seq-len", type=int, default=1024)
+    parser.add_argument("--seq-len", type=int, default=512)
     parser.add_argument("--peak-lr", type=float, default=6e-4)
     parser.add_argument("--min-lr", type=float, default=6e-5)
     parser.add_argument("--warmup-steps", type=int, default=500)
