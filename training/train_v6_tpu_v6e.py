@@ -338,6 +338,7 @@ def main() -> None:
     parser.add_argument("--audio-samples", type=int, default=40960, help="Static 16 kHz mono PCM waveform length for trimodal audio batches")
     parser.add_argument("--allow-synthetic-mm", action=argparse.BooleanOptionalAction, default=False, help="Allow synthetic image/audio fallback tensors when offline or HF vision/audio streams are unavailable")
     parser.add_argument("--jepa-weight", type=float, default=0.10, help="Hybrid JEPA masked latent prediction loss weight on vis_dc/aud_dc chunks (0.0 disables)")
+    parser.add_argument("--thinking-bptt-cycles", type=int, default=4, help="Truncated BPTT cycles in deliberation loop (0 = full BPTT; default 4 for stronger multi-loop gradients)")
     parser.add_argument("--engram-target-frac", type=float, default=0.10)
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--save-every", type=int, default=500)
@@ -390,7 +391,7 @@ def main() -> None:
     except Exception as exc:
         print(f"[auth] HF token skipped: {exc}", flush=True)
 
-    cfg = ModelConfigV6(**PRESETS_V6[args.preset], use_engram=False, thinking_bptt_cycles=2, enable_multimodal=True)
+    cfg = ModelConfigV6(**PRESETS_V6[args.preset], use_engram=False, thinking_bptt_cycles=int(args.thinking_bptt_cycles), enable_multimodal=True)
     tok = ByteTokenizerV6()
     blend = load_trimodal_blend() if args.trimodal else load_three_head_blend()
     print(f"[blend] mode={'trimodal (text+vision+audio)' if args.trimodal else 'text-only'} | img={args.image_size}px | aud={args.audio_samples}smp", flush=True)

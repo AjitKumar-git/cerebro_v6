@@ -911,7 +911,8 @@ def v6_full_forward_jax(
         core_state,
         preferred_element_type=jnp.float32,
     ).astype(chunk_flux.dtype)
-    chunk_out = chunk_flux + 0.1 * shell_summary
+    _core_scale = params.get("motor.shell_scale", jnp.array(0.5, dtype=jnp.float32)).astype(chunk_flux.dtype)
+    chunk_out = chunk_flux + _core_scale * shell_summary
 
     # Optional Gated Bidirectional Input -> KV -> Output builder on prefix_len
     if (
@@ -2374,6 +2375,9 @@ def deliberate_cycles_jax(
     if _sba_active:
         from .dp_sba import open_book_verify_jax as _open_book_verify
 
+    _dyn_cycles = jnp.asarray(total_cycles_dynamic, dtype=jnp.int32) if total_cycles_dynamic is not None else None
+    _eff_total_cycles = _dyn_cycles if (_dyn_cycles is not None and not use_adapt) else jnp.asarray(cycles, dtype=jnp.int32)
+
     def _single_cycle(curr_s, step_idx):
         probed_state = _apply_probe(curr_s, step_idx)
         # V6 Pillar: DP-SBA Pathway 2 On-Demand Open-Book Verification
@@ -2387,7 +2391,7 @@ def deliberate_cycles_jax(
                 num_heads=int(_sba_book["k_pages"].shape[3]),
             )
             # Only inject on verify/critique passes (step_idx >= 1), keeping step 0 as fast gist draft
-            sba_on = (step_idx >= 1).astype(st_dtype) if cycles > 1 else jnp.array(1.0, dtype=st_dtype)
+            sba_on = jnp.where(_eff_total_cycles > 1, (step_idx >= 1).astype(st_dtype), jnp.array(1.0, dtype=st_dtype))
             v_delta = (sba_on * v_delta.astype(st_dtype))
             s0 = probed_state[:, :1, :] + v_delta
             if K > 2:
@@ -2399,7 +2403,7 @@ def deliberate_cycles_jax(
 
         # V6 Pillar: Elastic Latent Recurrence e_loop(i, C) + Pass Specialization across all K unlocked shells
         if _loop_cond_active:
-            l_delta = _loop_shell_mod(params, step_idx, cycles).astype(st_dtype)  # [K, D]
+            l_delta = _loop_shell_mod(params, step_idx, _eff_total_cycles).astype(st_dtype)  # [K, D]
             probed_state = probed_state + l_delta[None, :, :]
 
         step_drop_key = jax.random.fold_in(shortcut_dropout_key, step_idx) if shortcut_dropout_key is not None else None
@@ -2437,7 +2441,6 @@ def deliberate_cycles_jax(
             return final_s, p_cost, tot_energy
         return final_s, p_cost
 
-    _dyn_cycles = jnp.asarray(total_cycles_dynamic, dtype=jnp.int32) if total_cycles_dynamic is not None else None
     _dyn_raw_bptt = int(getattr(config, "thinking_bptt_cycles", 0)) if (config is not None and is_training) else 0
     if _dyn_cycles is not None and not use_adapt:
         max_c = max(1, int(max_cycles_dynamic) if max_cycles_dynamic is not None else max(int(b) for b in getattr(config, "loop_budget_choices", (cycles,))))
