@@ -105,15 +105,20 @@ def _make_batch_iterator(
             try:
                 cfg_name = getattr(src, "hf_config", None)
                 hf_split = getattr(src, "hf_split", None) or "train"
-                iters[tag] = iter(
-                    load_dataset(
-                        src.hf_dataset,
-                        name=cfg_name,
-                        split=hf_split,
-                        streaming=True,
-                        token=hf_token,
-                    )
+                ds = load_dataset(
+                    src.hf_dataset,
+                    name=cfg_name,
+                    split=hf_split,
+                    streaming=True,
+                    token=hf_token,
                 )
+                if getattr(src, "modality", "text") == "audio":
+                    try:
+                        from datasets import Audio
+                        ds = ds.cast_column("audio", Audio(decode=False))
+                    except Exception:
+                        pass
+                iters[tag] = iter(ds)
                 print(f"[data] Streaming ({getattr(src, 'modality', 'text')}): {src.hf_dataset} [{hf_split}]", flush=True)
             except Exception as exc:
                 print(f"[data] Skipped {src.hf_dataset}: {exc}", flush=True)
