@@ -1639,13 +1639,26 @@ if ($action === 'download') {
     }
 
     // Inform reverse proxies and Cloudflare not to buffer response
+    $mtime = @filemtime($target_file) ?: time();
+    $inode = @fileinode($target_file) ?: 0;
+    $etag = '"' . dechex($file_size) . '-' . dechex($mtime) . '-' . dechex($inode) . '"';
     header('X-Accel-Buffering: no');
     header('Accept-Ranges: bytes');
+    header('ETag: ' . $etag);
+    header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $mtime) . ' GMT');
+    header('X-Cerebro-Size: ' . $file_size);
     header('Content-Description: File Transfer');
     header('Content-Type: application/octet-stream');
     header('Content-Disposition: attachment; filename="' . basename($target_file) . '"');
     header('Cache-Control: no-cache, no-store, must-revalidate');
     header('Pragma: no-cache');
+
+    if (isset($_SERVER['HTTP_IF_MATCH']) && trim($_SERVER['HTTP_IF_MATCH']) !== '*' && trim($_SERVER['HTTP_IF_MATCH']) !== $etag) {
+        http_response_code(412);
+        header('Content-Type: application/json');
+        echo json_encode(['error' => 'Precondition Failed: checkpoint changed during transfer']);
+        exit;
+    }
 
     $start = 0;
     $end = $file_size - 1;

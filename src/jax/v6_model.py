@@ -985,6 +985,7 @@ def v6_full_forward_jax(
         "jepa_loss": jepa_loss,
         "ponder_cost": ponder_cost,
         "energy_loss": energy_loss,
+        "shell_balance_loss": _compute_shell_balance_loss(params, config),
         "engram_shell_sparsity_loss": _eg_sparsity_loss,
         "engram_shell_gates": _eg_shell_gates,
         "engram_last_idx": _eg_last_idx,
@@ -1505,9 +1506,11 @@ def _effective_shell_gains(
     config: Optional[ModelConfigV6],
     dtype: Any,
 ) -> jnp.ndarray:
-    """Clamps core.shell_gains above shell_gain_min so dormant middle shells immediately receive active compute."""
+    """Clamps core.shell_gains above shell_gain_min with STE so gradients stay alive at the floor."""
     gain_min = float(getattr(config, "shell_gain_min", 0.20)) if config is not None else 0.20
-    return jnp.maximum(params["core.shell_gains"].astype(jnp.float32), gain_min).astype(dtype)
+    g_raw = params["core.shell_gains"].astype(jnp.float32)
+    g_clamped = jnp.maximum(g_raw, gain_min)
+    return (g_raw + lax.stop_gradient(g_clamped - g_raw)).astype(dtype)
 
 
 def _unit_rms_norm(x: jnp.ndarray, eps: float = 1e-6) -> jnp.ndarray:
