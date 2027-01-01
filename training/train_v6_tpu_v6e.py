@@ -345,6 +345,7 @@ def main() -> None:
     parser.add_argument("--jepa-weight", type=float, default=0.10, help="Hybrid JEPA masked latent prediction loss weight on vis_dc/aud_dc chunks (0.0 disables)")
     parser.add_argument("--thinking-bptt-cycles", type=int, default=4, help="Truncated BPTT cycles in deliberation loop (0 = full BPTT; default 4 for stronger multi-loop gradients)")
     parser.add_argument("--dc-max-chunks", type=int, default=0, help="Static H-Net DC chunk cap (0 = auto seq_len//2; e.g. 512 at seq_len=2048 doubles context with ~same HBM)")
+    parser.add_argument("--resume-warmup-steps", type=int, default=200, help="Linear LR ramp steps after resuming a bare BF16 checkpoint so fresh AdamW moments (m=0, v=0) never shock trained weights")
     parser.add_argument("--engram-target-frac", type=float, default=0.10)
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--save-every", type=int, default=500)
@@ -747,6 +748,10 @@ def main() -> None:
             img_b = jnp.asarray(raw_img.reshape(n_dev, args.batch_per_chip, 3, args.image_size, args.image_size)) if has_img else dummy_img_rep
             aud_b = jnp.asarray(raw_aud.reshape(n_dev, args.batch_per_chip, args.audio_samples)) if has_aud else dummy_img_rep
         lr_now = cosine_lr(step_i, total_steps, args.warmup_steps, args.peak_lr, args.min_lr)
+        if start_step > 0 and args.resume_warmup_steps > 0:
+            _rs = step_i - start_step
+            if _rs <= args.resume_warmup_steps:
+                lr_now = max(1e-6, lr_now * (float(_rs) / float(args.resume_warmup_steps)))
         step_rep = jnp.full((n_dev,), step_i, dtype=jnp.int32)
         lr_rep = jnp.full((n_dev,), lr_now, dtype=jnp.float32)
         c_rep = jnp.full((n_dev,), c, dtype=jnp.int32)

@@ -203,7 +203,7 @@ function get_model_filename($model, $type) {
     if ($model === 'gemma2cerebro' || $type === 'gemma2cerebro') {
         return 'gemma2cerebro.pt';
     }
-    $valid_types = ['latest', 'best'];
+    $valid_types = ['latest', 'prev', 'best'];
     $clean_type = in_array($type, $valid_types) ? $type : 'latest';
     $norm_model = normalize_model_name($model);
     if (!empty($norm_model)) {
@@ -1598,7 +1598,8 @@ if ($action === 'notify' || $action === 'start' || $action === 'training_start')
 // --------------------------------------------------------------------------------------------
 if ($action === 'download') {
     $model = isset($_GET['model']) ? trim($_GET['model']) : '';
-    $type = (isset($_GET['type']) && $_GET['type'] === 'best') ? 'best' : 'latest';
+    $raw_dl_type = isset($_GET['type']) ? trim($_GET['type']) : 'latest';
+    $type = in_array($raw_dl_type, ['latest', 'prev', 'best'], true) ? $raw_dl_type : 'latest';
     $target_filename = get_model_filename($model, $type);
     $target_file = $storage_dir . '/' . $target_filename;
 
@@ -1716,7 +1717,7 @@ if ($action === 'upload_chunk') {
 
     $model = isset($_POST['model']) ? trim($_POST['model']) : (isset($_GET['model']) ? trim($_GET['model']) : '');
     $raw_type = $_POST['type'] ?? $_GET['type'] ?? 'latest';
-    $type = ($raw_type === 'best') ? 'best' : 'latest';
+    $type = in_array($raw_type, ['latest', 'prev', 'best'], true) ? $raw_type : 'latest';
     $target_filename = get_model_filename($model, $type);
 
     $chunk_index = isset($_POST['chunk_index']) ? intval($_POST['chunk_index']) : (isset($_GET['chunk_index']) ? intval($_GET['chunk_index']) : 0);
@@ -2035,6 +2036,25 @@ if ($action === 'upload_chunk') {
             exit;
         }
 
+        // Validate and rotate previous 'latest' -> 'prev' so 3 bounded slots exist (latest, prev, best)
+        // Never overwrite a healthier 'prev' checkpoint with a regressed or corrupted 'latest'.
+        if ($type === 'latest' && file_exists($final_file) && filesize($final_file) > 0) {
+            $mf_tmp = $storage_dir . '/manifest.json';
+            $m_tmp = file_exists($mf_tmp) ? (json_decode(file_get_contents($mf_tmp), true) ?: []) : [];
+            $nm_tmp = normalize_model_name($model);
+            $lk_tmp = !empty($nm_tmp) ? ($nm_tmp . '_latest') : 'latest';
+            $pk_tmp = !empty($nm_tmp) ? ($nm_tmp . '_prev') : 'prev';
+            $cur_l = isset($m_tmp[$lk_tmp]['loss']) ? floatval($m_tmp[$lk_tmp]['loss']) : 0.0;
+            $prev_l = isset($m_tmp[$pk_tmp]['loss']) ? floatval($m_tmp[$pk_tmp]['loss']) : 0.0;
+            $prev_file = $storage_dir . '/' . get_model_filename($model, 'prev');
+            $cur_ok = ($cur_l > 0.0 && is_finite($cur_l));
+            $should_rotate = (!file_exists($prev_file)) || ($cur_ok && ($prev_l <= 0.0 || $cur_l <= $prev_l + 0.25));
+            if ($should_rotate) {
+                @rename($final_file, $prev_file);
+                $GLOBALS['_rotated_prev_manifest'] = isset($m_tmp[$lk_tmp]) ? $m_tmp[$lk_tmp] : null;
+            }
+        }
+
         if (!rename($part_file, $final_file)) {
             flock($lock_fp, LOCK_UN);
             fclose($lock_fp);
@@ -2057,6 +2077,12 @@ if ($action === 'upload_chunk') {
         $manifest = file_exists($manifest_file) ? json_decode(file_get_contents($manifest_file), true) : [];
         $norm_m = normalize_model_name($model);
         $manifest_key = !empty($norm_m) ? ($norm_m . '_' . $type) : $type;
+        if ($type === 'latest' && !empty($GLOBALS['_rotated_prev_manifest']) && is_array($GLOBALS['_rotated_prev_manifest'])) {
+            $prev_key = !empty($norm_m) ? ($norm_m . '_prev') : 'prev';
+            $manifest[$prev_key] = $GLOBALS['_rotated_prev_manifest'];
+            $manifest[$prev_key]['type'] = 'prev';
+            unset($GLOBALS['_rotated_prev_manifest']);
+        }
         $manifest[$manifest_key] = [
             'model' => $norm_m,
             'type' => $type,
