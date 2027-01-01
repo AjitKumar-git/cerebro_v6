@@ -3,7 +3,7 @@ Shared CerebroSpheroid V6 Configuration & Presets
 =================================================
 
 Single source of truth for ModelConfigV6 and PRESETS_V6 used across
-the JAX runtime (`src/jax/v5_model.py`), checkpointing, and tooling.
+the JAX runtime (`src/jax/v6_model.py`), checkpointing, and tooling.
 """
 
 from __future__ import annotations

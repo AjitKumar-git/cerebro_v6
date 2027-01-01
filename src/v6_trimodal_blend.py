@@ -236,7 +236,10 @@ def decode_image_to_nchw(
             scale = 127.5 if arr.max() > 1.5 else 0.5
             arr = arr / scale - 1.0
         return pad_or_crop_image_nchw(arr, target_size=target_size)
-    except Exception:
+    except Exception as exc:
+        if not getattr(decode_image_to_nchw, "_warned", False):
+            print(f"[trimodal] image decode error (suppressing repeats): {exc}", flush=True)
+            decode_image_to_nchw._warned = True  # type: ignore[attr-defined]
         return None
 
 
@@ -284,7 +287,10 @@ def decode_audio_to_1d(
         if peak > 1.0:
             arr = arr / peak
         return pad_or_crop_audio_1d(arr, target_samples=target_samples)
-    except Exception:
+    except Exception as exc:
+        if not getattr(decode_audio_to_1d, "_warned", False):
+            print(f"[trimodal] audio decode error (suppressing repeats): {exc}", flush=True)
+            decode_audio_to_1d._warned = True  # type: ignore[attr-defined]
         return None
 
 
@@ -300,7 +306,7 @@ def extract_caption_text(row: Dict[str, Any]) -> str:
                     seq = (parsed.get("gt_parse") or {}).get("text_sequence")
                     if isinstance(seq, str) and seq.strip():
                         return seq.strip()
-                except Exception:
+                except json.JSONDecodeError:
                     pass
             # Normalize ALL-CAPS unpunctuated ASR transcripts (e.g. LibriSpeech) to sentence case
             text_out = val.strip()

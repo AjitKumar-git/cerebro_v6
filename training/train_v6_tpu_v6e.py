@@ -116,8 +116,8 @@ def _make_batch_iterator(
                     try:
                         from datasets import Audio
                         ds = ds.cast_column("audio", Audio(decode=False))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        print(f"[data] Notice: Audio(decode=False) unavailable for {src.hf_dataset}: {exc}", flush=True)
                 iters[tag] = iter(ds)
                 print(f"[data] Streaming ({getattr(src, 'modality', 'text')}): {src.hf_dataset} [{hf_split}]", flush=True)
             except Exception as exc:
@@ -592,6 +592,8 @@ def main() -> None:
 
         return _step_fn
 
+    logger: Any = None
+
     def _backup(step: int, loss: float, push: bool = False, wait: bool = False) -> None:
         hp = _unreplicate(rep_params)
         hb = _unreplicate(rep_buffers)
@@ -600,6 +602,7 @@ def main() -> None:
             "core.src_indices": np.asarray(hb[0], dtype=np.int32),
             "core.dst_indices": np.asarray(hb[1], dtype=np.int32),
         }
+        _tok_seen = int(logger.cum_real_tokens) if logger is not None else int(step * tok_per_step)
         path, th = save_and_push_ckpt(
             ft,
             step=step,
@@ -609,7 +612,7 @@ def main() -> None:
             metadata={
                 "vocab_size": cfg.vocab_size,
                 "thinking_cycles": cfg.thinking_cycles,
-                "tokens_seen": step * tok_per_step,
+                "tokens_seen": _tok_seen,
                 "engram_shards": len(specs),
                 "engram_hash_mode": engram_hash_mode,
                 "from_scratch": args.from_scratch,

@@ -5302,7 +5302,7 @@ def _encode_sensory_cached_step(
 
 # ---------------------------------------------------------------------------
 # Lazy backward-compatible re-exports from `src.jax.kv_generation` (PEP 562)
-# Avoids circular imports regardless of whether callers import `v5_model`
+# Avoids circular imports regardless of whether callers import `v6_model`
 # or `kv_generation` first.
 # ---------------------------------------------------------------------------
 _KV_GENERATION_EXPORTS: Tuple[str, ...] = (
