@@ -549,6 +549,7 @@ def main() -> None:
                 + 0.03 * aux["dc_ratio_loss"]
                 + 0.01 * aux["energy_loss"]
                 + aux.get("shell_balance_loss", 0.0)
+                + 0.02 * aux.get("tract_diversity_loss", 0.0)
                 + 0.05 * aux["engram_shell_sparsity_loss"]
                 + args.scmer_lambda * reg
                 + args.jepa_weight * jepa_v

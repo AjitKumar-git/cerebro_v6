@@ -224,3 +224,38 @@ def learnable_tract_loop_step_jax(
 
     final_state, endpoints_hist = jax.lax.scan(_body, state, jnp.arange(c_static, dtype=jnp.int32))
     return final_state, {"endpoints_per_cycle": endpoints_hist}
+
+
+def compute_tract_endpoint_diversity_loss_jax(
+    params: Dict[str, jnp.ndarray],
+    temperature: float = 1.0,
+) -> jnp.ndarray:
+    """Normalized KL-from-uniform loss over valid outward (src < dst) pairs.
+
+    Prevents all T learnable tracts from collapsing onto the same 1-2 pairs
+    (e.g. (6->7) / (5->7)). Returns 0.0 when collective tract mass is uniform
+    across all K*(K-1)/2 outward pairs, and >0 when endpoints crowd together.
+    """
+    if "tract.src_logits" not in params or "tract.dst_logits" not in params:
+        return jnp.array(0.0, dtype=jnp.float32)
+    pair_probs, _, _ = compute_outward_pair_probs_jax(
+        params["tract.src_logits"].astype(jnp.float32),
+        params["tract.dst_logits"].astype(jnp.float32),
+        temperature=temperature,
+    )
+    k = int(pair_probs.shape[1])
+    if k < 2:
+        return jnp.array(0.0, dtype=jnp.float32)
+    outward_mask = jnp.triu(jnp.ones((k, k), dtype=jnp.bool_), k=1)
+    m_valid = float(k * (k - 1) // 2)
+    mean_pair = jnp.mean(pair_probs, axis=0)  # [K, K]
+    valid_p = jnp.where(outward_mask, mean_pair, 0.0)
+    log_m = math.log(max(m_valid, 2.0))
+    kl = jnp.sum(
+        jnp.where(
+            outward_mask,
+            valid_p * jnp.log(jnp.maximum(valid_p * m_valid, 1e-8)),
+            0.0,
+        )
+    )
+    return jnp.maximum(kl, 0.0) / max(log_m, 1e-6)

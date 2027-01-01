@@ -978,6 +978,13 @@ def v6_full_forward_jax(
     else:
         logits = jnp.matmul(byte_norm, params["motor.head.weight"].T)
 
+    _tract_div_loss = jnp.array(0.0, dtype=jnp.float32)
+    if bool(getattr(config, "use_learnable_tracts", False)) and ("tract.src_logits" in params):
+        from .learnable_tracts import compute_tract_endpoint_diversity_loss_jax
+        _tract_div_loss = compute_tract_endpoint_diversity_loss_jax(
+            params, temperature=float(getattr(config, "tract_temperature", 1.0))
+        )
+
     aux = {
         "dc_ratio_loss": dc_ratio_loss,
         "observed_compression_ratio": obs_ratio,
@@ -989,6 +996,7 @@ def v6_full_forward_jax(
         "ponder_cost": ponder_cost,
         "energy_loss": energy_loss,
         "shell_balance_loss": _compute_shell_balance_loss(params, config),
+        "tract_diversity_loss": _tract_div_loss,
         "engram_shell_sparsity_loss": _eg_sparsity_loss,
         "engram_shell_gates": _eg_shell_gates,
         "engram_last_idx": _eg_last_idx,
