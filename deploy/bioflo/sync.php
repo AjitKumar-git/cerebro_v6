@@ -1648,6 +1648,14 @@ if ($action === 'download') {
     header('ETag: ' . $etag);
     header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $mtime) . ' GMT');
     header('X-Cerebro-Size: ' . $file_size);
+    $mf_dl = $storage_dir . '/manifest.json';
+    if (file_exists($mf_dl)) {
+        $m_dl = json_decode(file_get_contents($mf_dl), true);
+        $mk_dl = !empty($norm_model) ? ($norm_model . '_' . $type) : $type;
+        if (isset($m_dl[$mk_dl]['md5']) && is_string($m_dl[$mk_dl]['md5']) && strlen($m_dl[$mk_dl]['md5']) === 32) {
+            header('X-Cerebro-MD5: ' . $m_dl[$mk_dl]['md5']);
+        }
+    }
     header('Content-Description: File Transfer');
     header('Content-Type: application/octet-stream');
     header('Content-Disposition: attachment; filename="' . basename($target_file) . '"');
@@ -2008,6 +2016,32 @@ if ($action === 'upload_chunk') {
                                                     if ($iv < 0 || $iv > 1024) {
                                                         $indices_ok = false;
                                                         break 2;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if ($indices_ok) {
+                                    $scalar_bounds = [
+                                        'motor.phase_scale' => [0.1, 10.0],
+                                        'motor.plan_decay' => [0.01, 1.5],
+                                        'motor.refractory_decay' => [0.01, 1.5],
+                                        'motor.temperature_scale' => [0.05, 10.0],
+                                    ];
+                                    foreach ($scalar_bounds as $sk => $bounds) {
+                                        if (isset($st_hdr[$sk]) && is_array($st_hdr[$sk]) && ($st_hdr[$sk]['dtype'] ?? '') === 'BF16' && isset($st_hdr[$sk]['data_offsets'][0], $st_hdr[$sk]['data_offsets'][1])) {
+                                            $o0 = intval($st_hdr[$sk]['data_offsets'][0]);
+                                            $o1 = intval($st_hdr[$sk]['data_offsets'][1]);
+                                            if (($o1 - $o0) === 2 && (8 + $hdr_len + $o1) <= $part_size) {
+                                                fseek($fh, 8 + $hdr_len + $o0);
+                                                $sraw = fread($fh, 2);
+                                                if (strlen($sraw) === 2) {
+                                                    $u16 = unpack('v', $sraw)[1];
+                                                    $fv = unpack('f', pack('V', $u16 << 16))[1];
+                                                    if (!is_finite($fv) || $fv < $bounds[0] || $fv > $bounds[1]) {
+                                                        $indices_ok = false;
+                                                        break;
                                                     }
                                                 }
                                             }
