@@ -32,6 +32,12 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from cerebro_core.cloud_sync import (
+    detect_source_environment,
+    push_remote_loss_history_async,
+    push_remote_token_tracker_async,
+    wait_for_telemetry_uploads,
+)
 from cerebro_core.hf_utils import fetch_hf_token_from_website
 from cerebro_core.jax.scmer import scmer_loss
 from cerebro_core.jax.training_wrapper import V5LogTracker, cosine_lr
@@ -350,6 +356,8 @@ def main() -> None:
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--save-every", type=int, default=500)
     parser.add_argument("--cloud-sync-every", type=int, default=500)
+    parser.add_argument("--telemetry-every", type=int, default=0, help="Remote loss_history/token_tracker sync interval in steps (0 = match log-every)")
+    parser.add_argument("--run-id", type=str, default="", help="Optional run ID for website token_tracker (default: auto <model_name>_<unix_ts>)")
     parser.add_argument("--push-to-website", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--ckpt-dir", type=str, default="./checkpoints")
     parser.add_argument("--max-steps", type=int, default=0, help="Optional cap for smoke testing (0 = full target-tokens)")
@@ -716,6 +724,13 @@ def main() -> None:
     last_ck = None
     _data_wait_sum = 0.0
     _data_wait_n = 0
+    run_id = args.run_id.strip() or f"{args.model_name}_{int(time.time())}"
+    telemetry_every = args.telemetry_every if args.telemetry_every > 0 else max(1, args.log_every)
+    _source_env = detect_source_environment()
+    _tokens_by_mod: Dict[str, int] = {}
+    _tps_t0 = time.time()
+    _tps_tok0 = int(logger.cum_real_tokens)
+    _last_tps = 0.0
     for step_i in range(start_step + 1, total_steps + 1):
         cur_step = step_i
         c = int(rng.choice(cfg.loop_budget_choices))
@@ -776,6 +791,7 @@ def main() -> None:
         _is_pad = (raw_batch == tok.pad_token_id)
         _step_pad = int(np.sum(_is_pad))
         _step_real = int(raw_batch.size) - _step_pad
+        _tokens_by_mod[mod_name] = _tokens_by_mod.get(mod_name, 0) + _step_real
 
         if need_log:
             last_reg = float(reg_v[0])
@@ -783,6 +799,13 @@ def main() -> None:
             gn_f = float(gn[0])
             was_clipped = bool(clipped[0])
             logger.record_step(clipped=was_clipped, real_tokens=_step_real, pad_tokens=_step_pad)
+            _now_t = time.time()
+            _dt_t = max(1e-6, _now_t - _tps_t0)
+            _d_tok = int(logger.cum_real_tokens) - _tps_tok0
+            if _d_tok > 0:
+                _last_tps = _d_tok / _dt_t
+            _tps_t0 = _now_t
+            _tps_tok0 = int(logger.cum_real_tokens)
             sg_vals = np.round(np.asarray(sgates[0]), 2).tolist()
             _data_ms = round(_data_wait_sum / max(1, _data_wait_n), 1)
             _data_wait_sum = 0.0
@@ -804,6 +827,38 @@ def main() -> None:
             )
         else:
             logger.record_step(clipped=False, real_tokens=_step_real, pad_tokens=_step_pad)
+
+        need_telemetry = (
+            args.push_to_website
+            and (step_i == start_step + 1 or step_i % telemetry_every == 0 or step_i == total_steps or need_save)
+        )
+        if need_telemetry:
+            if not (need_log or need_save):
+                last_loss = float(lv[0])
+            if math.isfinite(last_loss):
+                import datetime
+                push_remote_loss_history_async(
+                    model=args.model_name,
+                    records=[{
+                        "step": int(step_i),
+                        "loss": float(last_loss),
+                        "eval_loss": None,
+                        "status": "SMOOTH_DESCENT",
+                        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        "source": _source_env,
+                    }],
+                )
+            push_remote_token_tracker_async(
+                model=args.model_name,
+                cumulative_tokens=int(logger.cum_real_tokens),
+                target_tokens=int(args.target_tokens),
+                tokens_by_dataset=dict(_tokens_by_mod),
+                effective_batch_size=int(eff_batch),
+                step=int(step_i),
+                loss=float(last_loss) if math.isfinite(last_loss) else 0.0,
+                tok_per_sec=float(_last_tps),
+                run_id=run_id,
+            )
 
         if need_save:
             _backup(
@@ -838,6 +893,8 @@ def main() -> None:
             print(f"  + Grew Engram -> Shard {len(specs)-1} ({specs[-1].num_rows} rows) | zero remapping", flush=True)
 
     _backup(total_steps, last_loss, push=True, wait=True)
+    if args.push_to_website:
+        wait_for_telemetry_uploads(timeout=10.0)
 
 
 if __name__ == "__main__":
