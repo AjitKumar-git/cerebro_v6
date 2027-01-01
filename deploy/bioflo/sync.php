@@ -1854,13 +1854,16 @@ if ($action === 'upload_chunk') {
             }
         }
     }
-    // Prune orphaned chunk bins and .part files older than 60 minutes from failed uploads
+    // Prune orphaned chunk bins and .part files older than 6 hours (never touch active upload_id)
     foreach ([$parts_dir . '/*_chunk_*.bin', $storage_dir . '/*.part'] as $orphan_glob) {
         $orphans = @glob($orphan_glob);
         if (is_array($orphans)) {
             $now = time();
             foreach ($orphans as $orph) {
-                if ($now - @filemtime($orph) > 3600) {
+                if (!empty($upload_id) && strpos(basename($orph), $upload_id) !== false) {
+                    continue;
+                }
+                if ($now - @filemtime($orph) > 21600) {
                     @unlink($orph);
                 }
             }
