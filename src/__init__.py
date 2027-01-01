@@ -29,6 +29,11 @@ Unified functional namespace providing modular isolation across core subsystems:
    - Factual table grounding and knowledge retrieval.
 """
 
+import os as _os
+from cerebro_core.model_registry import set_model_family as _set_model_family, set_repo_root as _set_repo_root
+_set_model_family("v6")
+_set_repo_root(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 import importlib
 from typing import Any
 

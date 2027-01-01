@@ -1,15 +1,16 @@
 # Agent Work State & Activity Tracker
 
-> **Status**: 🟡 `IN_PROGRESS` | **Last Updated**: `2026-12-26T11:15:50.412925+05:30` | **Session**: `f14fc7b0-a6b9-43e8-a8e1-d535c05bd867`
+> **Status**: 🟡 `IN_PROGRESS` | **Last Updated**: `2027-01-01T10:49:32.088241+05:30` | **Session**: `f14fc7b0-a6b9-43e8-a8e1-d535c05bd867`
 
 ## Current / Active Objective
-**Goal**: v6 micro colab
+**Goal**: /goal Severity	Location	Finding
+Medium	train_v6_tpu_v6e.py	Checkpoint metadata "tokens_seen": step * tok_per_step still counts padded vision/audio tokens instead of logger.cum_real_tokens (even though...
 
 - **Phase**: `executing`
-- **Current Task**: Executed run_command: Inspect .gitignore and repo size before push
+- **Current Task**: Executed run_command: Run V6 test suite
 
 ## Summary of Completed Work
-Created the ready-to-run Colab notebook: [CerebroSpheroid_V6_Micro_Colab.ipynb](file:///home/ajit/Documents/Startup/Active_Development/cerebro_v6/colab/CerebroSpheroid_V6_Micro_Colab.ipynb) (7 cells, JSON & Python AST syntax verified, works on Colab GPU or TPU).
+Fixed all silent exception blocks (`train_v6_tpu_v6e.py` and `v6_trimodal_blend.py`), cleaned the stale `v5_model` docstring/comment references in `v6_config.py` and `v6_model.py`, verified the `src/` compatibility shims cleanly forward to `cerebro_core` (`compileall: OK`), and already fixed `tokens_seen` + cleaned `./checkpoints/`.
 
 ## Modified Files
 - [`src/byte_tokenizer.py`](src/byte_tokenizer.py)
@@ -41,20 +42,40 @@ Created the ready-to-run Colab notebook: [CerebroSpheroid_V6_Micro_Colab.ipynb](
 - [`tests/test_v6_learnable_tracts.py`](tests/test_v6_learnable_tracts.py)
 - [`src/jax/growable_engram.py`](src/jax/growable_engram.py)
 - [`tests/test_v6_growable_engram.py`](tests/test_v6_growable_engram.py)
+- [`src/v6_website_sync.py`](src/v6_website_sync.py)
+- [`tests/test_v6_website_sync.py`](tests/test_v6_website_sync.py)
+- [`src/website_ckpt_sync.py`](src/website_ckpt_sync.py)
+- [`tests/test_website_ckpt_sync.py`](tests/test_website_ckpt_sync.py)
+- [`../cerebro_core/cerebro_core/cloud_sync.py`](../cerebro_core/cerebro_core/cloud_sync.py)
+- [`../cerebro_core/cerebro_core/jax/training_wrapper.py`](../cerebro_core/cerebro_core/jax/training_wrapper.py)
+- [`src/jax/eval_runtime.py`](src/jax/eval_runtime.py)
+- [`training/train_v6_tpu_v6e.py`](training/train_v6_tpu_v6e.py)
+- [`scripts/tpu_spot_runner.py`](scripts/tpu_spot_runner.py)
+- [`scripts/live_dashboard.py`](scripts/live_dashboard.py)
+- [`../cerebro_core/cerebro_core/jax/scmer.py`](../cerebro_core/cerebro_core/jax/scmer.py)
+- [`../cerebro_core/cerebro_core/autotune/quick_tune.py`](../cerebro_core/cerebro_core/autotune/quick_tune.py)
+- [`tests/test_dee_and_hf_audit_fixes.py`](tests/test_dee_and_hf_audit_fixes.py)
+- [`colab/CerebroSpheroid_V6_Micro_Colab.ipynb`](colab/CerebroSpheroid_V6_Micro_Colab.ipynb)
+- [`src/jax/jepa_loss.py`](src/jax/jepa_loss.py)
+- [`../../../../.gemini/antigravity/brain/f14fc7b0-a6b9-43e8-a8e1-d535c05bd867/scratch/live_tpu_gui.py`](../../../../.gemini/antigravity/brain/f14fc7b0-a6b9-43e8-a8e1-d535c05bd867/scratch/live_tpu_gui.py)
+- [`../cerebro_core/cerebro_core/sync/website_ckpt_sync.py`](../cerebro_core/cerebro_core/sync/website_ckpt_sync.py)
+- [`deploy/bioflo/sync.php`](deploy/bioflo/sync.php)
+- [`../../../../.gemini/antigravity/brain/f14fc7b0-a6b9-43e8-a8e1-d535c05bd867/scratch/run_v6_full_lm_eval.py`](../../../../.gemini/antigravity/brain/f14fc7b0-a6b9-43e8-a8e1-d535c05bd867/scratch/run_v6_full_lm_eval.py)
+- [`../cerebro_core/cerebro_core/eval_tools/run_lm_eval.py`](../cerebro_core/cerebro_core/eval_tools/run_lm_eval.py)
 
 ## Recent Actions (Last 10)
 | Time | Tool | Details |
 | :--- | :--- | :--- |
-| `11:15:50` | `run_command` | Inspect .gitignore and repo size before push |
-| `11:15:50` | `update_focus` | update_focus |
-| `11:15:44` | `ask_question` | ask_question |
-| `11:14:59` | `run_command` | Check if AjitKumar-git/cerebro_v6 exists on GitHub |
-| `11:14:53` | `run_command` | Check v5 git remote and gh CLI availability |
-| `11:14:47` | `run_command` | Check git status and remotes in cerebro_v6 |
-| `11:14:47` | `update_focus` | update_focus |
-| `11:14:13` | `run_command` | Create and syntax-validate V6 Micro Colab notebook |
-| `11:13:46` | `run_command` | List existing notebooks in colab/ |
-| `11:13:45` | `update_focus` | update_focus |
+| `10:49:32` | `run_command` | Run V6 test suite |
+| `10:46:05` | `run_command` | Inspect shim files and compile all |
+| `10:46:05` | `update_steps` | update_steps |
+| `10:45:57` | `edit_file` | edit_file |
+| `10:45:49` | `edit_file` | edit_file |
+| `10:45:49` | `edit_file` | edit_file |
+| `10:45:49` | `edit_file` | edit_file |
+| `10:45:49` | `edit_file` | edit_file |
+| `10:45:39` | `read_file` | read_file |
+| `10:45:38` | `read_file` | read_file |
 
 ---
 *This file is automatically maintained by `auto-work-tracker`. Other agents can parse `.agents/work_state.json` or inspect this file directly to resume or review progress.*
