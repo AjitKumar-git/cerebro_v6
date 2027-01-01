@@ -413,6 +413,7 @@ def main() -> None:
         specs = [s0]
     start_step = 0
     resumed_hash_mode: str | None = None
+    resumed_tokens_seen: int | None = None
 
     if not args.from_scratch:
         resumed = pull_and_load_ckpt(
@@ -421,6 +422,11 @@ def main() -> None:
         if resumed is not None:
             rmeta = getattr(resumed, "metadata", None) or {}
             resumed_hash_mode = rmeta.get("engram_hash_mode")
+            if rmeta.get("tokens_seen") is not None:
+                try:
+                    resumed_tokens_seen = max(0, int(rmeta["tokens_seen"]))
+                except (TypeError, ValueError):
+                    resumed_tokens_seen = None
             rt = dict(resumed.tensors)
             si, di = rt.pop("core.src_indices", None), rt.pop("core.dst_indices", None)
             for k, v in rt.items():
@@ -689,7 +695,13 @@ def main() -> None:
     )
     visited = np.zeros((specs[-1].num_rows,), dtype=np.bool_) if specs else np.zeros((1,), dtype=np.bool_)
     logger = V5LogTracker(
-        total_steps, args.target_tokens, tok_per_step, start_step, args.scmer_lambda, args.scmer_margin
+        total_steps,
+        args.target_tokens,
+        tok_per_step,
+        start_step,
+        args.scmer_lambda,
+        args.scmer_margin,
+        initial_real_tokens=resumed_tokens_seen,
     )
     rng = random.Random(42)
     cache: Dict[Tuple[int, bool, bool], Any] = {}
