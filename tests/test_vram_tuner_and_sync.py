@@ -88,8 +88,23 @@ class TestVRAMTunerAndSync(unittest.TestCase):
 
     def test_benchmark_config_vram_tracking(self):
         """Executes a micro-benchmark step and verifies VRAM and tok/s metrics."""
+        from src.v6_config import ModelConfigV6
+
+        tiny_cfg = ModelConfigV6(
+            vocab_size=272,
+            surface_dim=64,
+            radial_dim=32,
+            num_shells=2,
+            num_heads=2,
+            num_sensory_layers=1,
+            num_shortcut_tracts=4,
+            max_seq_len=64,
+            thinking_cycles=1,
+            use_engram=False,
+        )
         res = benchmark_config(
-            preset="v5_test",
+            preset="v6_micro",
+            model_config=tiny_cfg,
             batch_size=2,
             remat=True,
             seq_len=64,
@@ -169,7 +184,16 @@ class TestVRAMTunerAndSync(unittest.TestCase):
 
     def test_auto_tune_with_local_cached_skip(self):
         """Verifies auto_tune_environment bypasses micro-benchmarks if cached config exists."""
-        dummy_sig = get_hardware_info()["hardware_signature"]
+        from cerebro_core.autotune.engine import build_cache_signature
+
+        base_sig = get_hardware_info()["hardware_signature"]
+        scoped_sig = build_cache_signature(
+            base_sig,
+            seq_len=64,
+            prompt_len=256,
+            dtype="auto",
+            tune_objective="balanced",
+        )
         cached_winner = {
             "batch_size": 64,
             "remat": True,
@@ -179,7 +203,7 @@ class TestVRAMTunerAndSync(unittest.TestCase):
             "vram_gb": 4.0,
             "vram_utilization_pct": 50.0,
         }
-        save_local_hardware_config("v5_test", dummy_sig, cached_winner)
+        save_local_hardware_config("v5_test", scoped_sig, cached_winner)
 
         # Run auto_tune_environment with cached config enabled
         winner = auto_tune_environment(
@@ -302,7 +326,7 @@ class TestVRAMTunerAndSync(unittest.TestCase):
 
         manifest_model_newer = {
             "manifest": {
-                "v5_small_latest": {"step": 12000, "loss": 2.75},
+                "v6_small_latest": {"step": 12000, "loss": 2.75},
                 "latest": {"step": 9750, "loss": 2.9815},
             }
         }
@@ -389,9 +413,9 @@ class TestVRAMTunerAndSync(unittest.TestCase):
         self.assertTrue(all(b <= 64 for b, _ in seen_batches))
         self.assertTrue(all(r for _, r in seen_batches))
         cache_sig_used = mock_load_cache.call_args[0][1]
-        self.assertTrue(cache_sig_used.endswith("_cap64"), f"Expected _cap64 cache suffix, got {cache_sig_used}")
+        self.assertIn("_cap64", cache_sig_used, f"Expected _cap64 in cache signature, got {cache_sig_used}")
         save_sig_used = mock_save_cache.call_args[0][1]
-        self.assertTrue(save_sig_used.endswith("_cap64"), f"Expected _cap64 save suffix, got {save_sig_used}")
+        self.assertIn("_cap64", save_sig_used, f"Expected _cap64 in save signature, got {save_sig_used}")
 
     @patch("jax.devices")
     def test_tpu_v6e_and_v5p_hardware_profiling(self, mock_devices):

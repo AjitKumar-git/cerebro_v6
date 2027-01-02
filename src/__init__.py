@@ -30,9 +30,15 @@ Unified functional namespace providing modular isolation across core subsystems:
 """
 
 import os as _os
-from cerebro_core.model_registry import set_model_family as _set_model_family, set_repo_root as _set_repo_root
+from cerebro_core.model_registry import (
+    register_lazy_adapter as _register_lazy_adapter,
+    set_model_family as _set_model_family,
+    set_repo_root as _set_repo_root,
+)
 _set_model_family("v6")
 _set_repo_root(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+from ._core_adapter import register_v6_adapter as _register_v6_adapter
+_register_lazy_adapter(_register_v6_adapter)
 
 import importlib
 from typing import Any
