@@ -266,6 +266,17 @@ def _unreplicate(tree: Any) -> Any:
     return jax.tree_util.tree_map(lambda x: x[0], tree)
 
 
+_NO_WD_SUBSTRINGS = ("norm", "bias", "gain", "score", "scale", "gate_logits", "embedding")
+
+
+def _should_weight_decay(param_key: str, arr: jnp.ndarray) -> bool:
+    """Exclude norms (even stacked 2D core.intra_norms), biases, gains, scores, scales, and embeddings from weight decay."""
+    if arr.ndim < 2:
+        return False
+    kl = str(param_key).lower()
+    return not any(tok in kl for tok in _NO_WD_SUBSTRINGS)
+
+
 def _pmap_adamw_update(
     params: Any,
     m: Any,
@@ -303,14 +314,16 @@ def _pmap_adamw_update(
     m_new = jax.tree_util.tree_map(_upd_m, m, grads)
     v_new = jax.tree_util.tree_map(_upd_v, v, grads)
 
-    def _upd(w, a, b):
+    def _upd(path, w, a, b):
         af = a.astype(jnp.float32)
         bf = b.astype(jnp.float32)
         wf = w.astype(jnp.float32)
-        upd = (af / bc1) / (jnp.sqrt(bf / bc2) + eps) + (weight_decay * wf if w.ndim >= 2 else 0.0)
+        key_str = str(path[0].key) if path and hasattr(path[0], "key") else ""
+        wd = weight_decay if _should_weight_decay(key_str, w) else 0.0
+        upd = (af / bc1) / (jnp.sqrt(bf / bc2) + eps) + (wd * wf)
         return jnp.where(finite, wf - lr * upd, wf).astype(w.dtype)
 
-    p_new = jax.tree_util.tree_map(_upd, params, m_new, v_new)
+    p_new = jax.tree_util.tree_map_with_path(_upd, params, m_new, v_new)
     return p_new, m_new, v_new, gn, clipped
 
 
@@ -328,6 +341,7 @@ def main() -> None:
     parser.add_argument("--min-lr", type=float, default=6e-5)
     parser.add_argument("--warmup-steps", type=int, default=500)
     parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--restore-intra-norms", action="store_true", default=False, help="One-time rescue: rescale decayed core.intra_norms.weight rows (RMS < 0.5) back to RMS=1.0 preserving per-channel ratios")
     parser.add_argument("--z-loss-weight", type=float, default=1e-4)
     parser.add_argument("--scmer-lambda", type=float, default=0.25)
     parser.add_argument("--scmer-margin", type=float, default=0.12)
@@ -485,6 +499,19 @@ def main() -> None:
                 specs = []
             start_step = int(resumed.step)
             print(f"[resume] Loaded {args.model_name} at step {start_step:,} (loss={resumed.loss:.4f}, shards={len(specs)})", flush=True)
+
+    if args.restore_intra_norms and "core.intra_norms.weight" in params:
+        _in_w = params["core.intra_norms.weight"].astype(jnp.float32)
+        _rms = jnp.sqrt(jnp.mean(jnp.square(_in_w), axis=-1, keepdims=True) + 1e-12)
+        _need = _rms < 0.5
+        _in_new = jnp.where(_need, _in_w / _rms, _in_w).astype(params["core.intra_norms.weight"].dtype)
+        _n_fixed = int(jnp.sum(_need))
+        if _n_fixed > 0:
+            params["core.intra_norms.weight"] = _in_new
+            _old_rms = np.round(np.asarray(_rms).reshape(-1), 4).tolist()
+            print(f"[norm-rescue] Restored {_n_fixed}/{_in_w.shape[0]} core.intra_norms.weight rows to RMS=1.0 (was {_old_rms})", flush=True)
+        else:
+            print("[norm-rescue] core.intra_norms.weight already healthy (all rows RMS >= 0.5).", flush=True)
 
     while args.engram and len(specs) < min(args.min_shards, args.max_shards):
         rk, gk = jax.random.split(rk)
