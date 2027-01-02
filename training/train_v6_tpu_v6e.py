@@ -362,6 +362,9 @@ def main() -> None:
     parser.add_argument("--ckpt-dir", type=str, default="./checkpoints")
     parser.add_argument("--max-steps", type=int, default=0, help="Optional cap for smoke testing (0 = full target-tokens)")
     args = parser.parse_args()
+    if not args.engram:
+        print("[engram] Override: forcing --engram=True (--no-engram ignored).", flush=True)
+        args.engram = True
 
     devices = jax.devices()
     n_dev = len(devices)
